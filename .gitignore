@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+node_modules/
+pgsql/
+*.log
+npm-debug.log*
+Thumbs.db
+.DS_Store
+/backend/
