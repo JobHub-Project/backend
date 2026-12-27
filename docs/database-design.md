@@ -1,90 +1,64 @@
-# Database Design — Job Board
+# JobHub Database Design
 
-## 1. Database Information
+JobHub uses PostgreSQL. The base schema is `database/schema.sql`; additive schema changes are stored in `database/migrations/`.
 
-- Project: Job Board
-- Database: PostgreSQL
-- Backend: Node.js + Express.js
-- Developer: SETHA
+## Existing base tables
 
-## 2. Database Tables
+### `users`
 
-### Table 1: users
+Stores account identity and password hashes. Roles currently allowed by the base schema are `job_seeker`, `employer`, and `admin`. The API maps the frontend's `student` role to/from `job_seeker`.
 
-Stores user account information.
+### `jobs`
 
-| Column | Data Type | Description |
-|---|---|---|
-| id | SERIAL PRIMARY KEY | Unique user ID |
-| full_name | VARCHAR(100) | User's full name |
-| email | VARCHAR(150) UNIQUE | User's email |
-| password | VARCHAR(255) | Hashed password |
-| role | VARCHAR(20) | student, company, or admin |
-| created_at | TIMESTAMP | Account creation date |
+Stores job listings owned by an employer user. The base schema allows `active` and `closed`; migration 002 adds frontend statuses `draft` and `open`, preserving legacy values. The API normalizes `active` to `open`.
 
-### Table 2: companies
+### `applications`
 
-Stores company profile information.
+Stores applications with one application per `(job_id, applicant_id)`. Existing statuses are `pending`, `reviewing`, `accepted`, and `rejected`.
 
-| Column | Data Type | Description |
-|---|---|---|
-| id | SERIAL PRIMARY KEY | Company ID |
-| user_id | INTEGER REFERENCES users(id) | Account owner |
-| company_name | VARCHAR(150) | Company name |
-| description | TEXT | Company description |
-| website | VARCHAR(255) | Company website |
+## Migration 001: authentication profiles
 
-### Table 3: jobs
+Apply `database/migrations/001_auth_profiles.sql` after the base schema. It is additive and safe to rerun:
 
-Stores job opportunities.
+### `student_profiles`
 
-| Column | Data Type | Description |
-|---|---|---|
-| id | SERIAL PRIMARY KEY | Job ID |
-| company_id | INTEGER REFERENCES companies(id) | Job owner |
-| title | VARCHAR(150) | Job title |
-| description | TEXT | Job description |
-| location | VARCHAR(150) | Job location |
-| salary | VARCHAR(100) | Salary information |
-| job_type | VARCHAR(50) | Full-time, Part-time, Internship |
-| created_at | TIMESTAMP | Posting date |
+- `user_id` is the account primary key and cascades on account deletion.
+- Stores phone, education level, school, major, and required terms/privacy consent timestamps.
+- Optional CV filename, MIME type, and bytes are stored together; file size is constrained to 5 MB.
 
-### Table 4: applications
+### `employer_profiles`
 
-Stores student applications.
+- `user_id` is the account primary key and cascades on account deletion.
+- Stores contact phone, company name, website, industry, address, description, and required consent timestamps.
+- Optional logo filename, MIME type, and bytes are stored together; file size is constrained to 5 MB.
 
-| Column | Data Type | Description |
-|---|---|---|
-| id | SERIAL PRIMARY KEY | Application ID |
-| job_id | INTEGER REFERENCES jobs(id) | Applied job |
-| user_id | INTEGER REFERENCES users(id) | Applicant |
-| cv_url | VARCHAR(255) | CV file location |
-| status | VARCHAR(30) | pending, accepted, rejected |
-| applied_at | TIMESTAMP | Application date |
+CV/logo bytes are private data. No public/static route exposes them. A later authorized profile/document API must enforce account ownership before providing access.
 
-### Table 5: saved_jobs
+### `revoked_tokens`
 
-Stores jobs saved by students.
+Stores the unique JWT ID and expiry of logged-out tokens. Authenticated requests check the denylist and verify the user's current role/status. Expired entries may be removed safely; no cleanup scheduler is included.
 
-| Column | Data Type | Description |
-|---|---|---|
-| id | SERIAL PRIMARY KEY | Saved job ID |
-| user_id | INTEGER REFERENCES users(id) | Student |
-| job_id | INTEGER REFERENCES jobs(id) | Saved job |
-| saved_at | TIMESTAMP | Save date |
+## Migration 002: platform features
 
-## 3. Table Relationships
+- Adds `users.status` for active/inactive accounts.
+- Adds `companies`, with one owner per company, verification status/reason, Khmer name and profile fields. Existing employer profiles and legacy job company names are backfilled without replacing existing companies.
+- Adds student profile fields for location, bio, portfolio, CV link, education, skills, experience, graduation year, and update time.
+- Adds company ownership, moderation reason, soft-delete timestamp and frontend job-listing fields to `jobs`. Legacy `active` jobs remain allowed for compatibility; the API normalizes them to `open`.
+- Adds CV links, interview notes, and update time to `applications`; preserves legacy statuses while allowing frontend statuses.
+- Creates `saved_jobs`, `messages`, `interview_schedules`, and `job_reports`, with foreign keys, uniqueness and lookup indexes.
 
-- One user can have one company profile.
-- One company can create many jobs.
-- One student can submit many applications.
-- One job can receive many applications.
-- One student can save many jobs.
+## Relationships and access boundaries
 
-## 4. Important Notes
+- One `student_profiles` or `employer_profiles` row belongs to one `users` row.
+- One `companies` row belongs to one employer; its jobs are linked using `jobs.company_id`.
+- Each application belongs to one job and one applicant; the base unique constraint prevents a second application to the same job.
+- Saved jobs are unique per user/job pair.
+- Messages and interview schedules belong to an application. The API checks that the requester is either the applicant or the job owner before returning conversation/schedule data.
+- Job reports can be anonymous (`reporter_id` is nullable) and are moderated by admins.
+- CV/logo uploads are stored as `BYTEA`; application CV downloads are restricted to the applicant and the owning employer.
 
-- Each table has a primary key.
-- Foreign keys connect related tables.
-- User passwords must be hashed before storage.
-- A student should not apply to the same job more than once.
-- Only authorized company users should manage their own job posts.
+## Applying the schema
+
+For a new database, run `database/schema.sql` first, then `001_auth_profiles.sql`, then `002_platform_features.sql`. For an existing database, back up the database and run only migrations that have not already been applied. Both migrations use additive DDL and do not drop tables or delete records. Migration 002 replaces the named job/application status check constraints to add compatible values.
+
+Migrations are idempotent for the expected schema but are not tracked by a migration runner; record applied migration versions in the deployment process. No live PostgreSQL integration test is currently configured in this environment.

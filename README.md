@@ -1,377 +1,187 @@
 # JobHub Backend
 
-Backend API for **JobHub**, a student-focused job board platform that helps students and fresh graduates find jobs, internships, and entry-level opportunities in Cambodia.
+REST API foundation for JobHub, a bilingual job board connecting students, job seekers, and employers in Cambodia. The backend uses Node.js, Express, and PostgreSQL.
 
-Built with Node.js, Express.js, and PostgreSQL.
+## Current implementation
 
----
+- Validated environment configuration and PostgreSQL connection-pool creation.
+- Express application with JSON request parsing, configurable CORS, and centralized JSON 404/error handling.
+- `GET /api/health` checks the database connection and reports unavailable status without returning database diagnostics.
+- Student/employer registration, login, current-user lookup, bcrypt password hashing, and HS256 JWT authentication.
+- `POST /api/auth/logout` revokes the current token; protected requests check the PostgreSQL token denylist and current account status/role.
+- Frontend `student` role is stored as database `job_seeker`; API responses and tokens normalize it back to `student`.
+- Registration persists the frontend's profile fields, consent timestamps, and optional CV/logo files.
+- Student profile and employer/company profile APIs, including company verification and authorized CV downloads.
+- Public job search/details; employer-owned job creation, editing, status changes, and soft removal.
+- Applications, saved jobs, participant-only messaging, interviews, and job reports.
+- Employer dashboard/analytics and admin dashboards, user/company/job moderation, and report resolution.
+- Login, registration, and public job-report rate limits.
 
-## 1. Project Overview
-
-JobHub is a job board platform designed to connect job seekers with employers.
-
-The backend provides RESTful APIs to manage user authentication, job listings, and job applications.
-
-### Main Features
-
-- User Registration
-- User Login
-- Password Hashing with bcrypt
-- JWT Authentication
-- Protected API Routes
-- PostgreSQL Database Connection
-- Job Management API
-- Job Application API
-
----
-
-## 2. Technologies Used
-
-| Technology | Purpose |
-|---|---|
-| JavaScript | Backend programming language |
-| Node.js | JavaScript runtime |
-| Express.js | Backend web framework |
-| PostgreSQL | Relational database |
-| bcryptjs | Password hashing |
-| jsonwebtoken | JWT authentication |
-| pg | PostgreSQL connection |
-| dotenv | Environment variable management |
-| cors | Cross-Origin Resource Sharing |
-| nodemon | Automatic server restart during development |
-
----
-
-## 3. Project Structure
+## Project structure
 
 ```text
 backend/
-│
+├── database/
+│   ├── migrations/
+│   │   ├── 001_auth_profiles.sql
+│   │   └── 002_platform_features.sql
+│   └── schema.sql
+├── docs/
+│   ├── api-documentation.md
+│   └── database-design.md
 ├── src/
 │   ├── config/
 │   │   ├── db.js
-│   │   ├── test-db.js
-│   │   └── schema.sql
-│   │
+│   │   └── env.js
+│   ├── auth/
+│   │   └── roles.js
 │   ├── controllers/
-│   │   └── auth.controller.js
-│   │
+│   │   ├── auth.controller.js
+│   │   ├── application.controller.js
+│   │   ├── admin.controller.js
+│   │   ├── company.controller.js
+│   │   ├── dashboard.controller.js
+│   │   ├── health.controller.js
+│   │   ├── interview.controller.js
+│   │   ├── job.controller.js
+│   │   ├── message.controller.js
+│   │   ├── profile.controller.js
+│   │   ├── report.controller.js
+│   │   └── saved.controller.js
+│   ├── errors/
+│   │   └── http-error.js
 │   ├── middleware/
-│   │   └── auth.middleware.js
-│   │
+│   │   ├── auth.middleware.js
+│   │   └── error.middleware.js
 │   ├── routes/
 │   │   ├── auth.routes.js
+│   │   ├── application.routes.js
+│   │   ├── admin.routes.js
+│   │   ├── company.routes.js
+│   │   ├── dashboard.routes.js
+│   │   ├── health.routes.js
+│   │   ├── interview.routes.js
 │   │   ├── job.routes.js
-│   │   └── application.routes.js
-│   │
+│   │   ├── message.routes.js
+│   │   ├── profile.routes.js
+│   │   ├── report.routes.js
+│   │   └── saved.routes.js
+│   ├── domain/
+│   ├── utils/
 │   ├── app.js
 │   └── server.js
-│
-├── .env
-├── .gitignore
-├── package.json
-├── package-lock.json
-└── README.md
+└── test/
 ```
 
----
+## Requirements and setup
 
-## 4. Installation
+- Node.js 18 or later and npm.
+- PostgreSQL.
 
-### Prerequisites
-
-Install or prepare the following:
-
-- Node.js
-- npm
-- PostgreSQL
-- Git
-- Postman (for API testing)
-
-### Step 1: Clone the Repository
-
-```bash
-git clone YOUR_GITHUB_REPOSITORY_URL
-```
-
-### Step 2: Navigate to Backend Folder
-
-```bash
-cd backend
-```
-
-### Step 3: Install Dependencies
-
-```bash
-npm install
-```
-
-For Windows PowerShell, if `npm.ps1` is blocked, use:
+From the backend repository root:
 
 ```powershell
-npm.cmd install
+npm.cmd ci
+Copy-Item .env.example .env
 ```
 
----
+Edit `.env` with your local PostgreSQL credentials and a private JWT secret of at least 32 bytes. Never commit `.env` or share its values. You can configure PostgreSQL with either:
 
-## 5. Environment Configuration
+- `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD`; or
+- `DATABASE_URL` using the `postgres://` or `postgresql://` scheme.
 
-Create a `.env` file in the backend root directory.
+`PORT` defaults to `5000`. `CORS_ORIGINS` is a comma-separated list of complete browser origins (scheme, host, and optional port, with no path). Its default allows localhost ports 5500 and 5501.
 
-Add the following configuration:
+Create the local database only if it does not exist, then apply the base schema followed by the additive migrations in order:
 
-```env
-PORT=5000
-
-DB_HOST=127.0.0.1
-DB_PORT=5433
-DB_NAME=jobhub
-DB_USER=postgres
-DB_PASSWORD=YOUR_DATABASE_PASSWORD
-
-JWT_SECRET=YOUR_LONG_RANDOM_SECRET
+```powershell
+createdb -U postgres jobhub
+psql -U postgres -d jobhub -f database/schema.sql
+psql -U postgres -d jobhub -f database/migrations/001_auth_profiles.sql
+psql -U postgres -d jobhub -f database/migrations/002_platform_features.sql
 ```
 
-**Important:**
+The migrations are additive and do not drop existing records. Migration 002 widens legacy job/application status constraints while retaining their prior values, backfills missing student profiles, and creates company records from existing employer profiles or jobs. Historical consent remains unknown rather than being fabricated. There is no migration runner yet. Apply each migration once to the configured database.
 
-- Replace the placeholder values with your own local configuration.
-- Never upload `.env` to GitHub.
-- Never share your database password or JWT secret.
-- Each developer should configure their own local environment.
-
----
-
-## 6. Database Setup
-
-JobHub uses PostgreSQL as its relational database.
-
-### Database Name
-
-```text
-jobhub
-```
-
-### Database Tables
-
-| Table | Description |
-|---|---|
-| users | Stores user account information |
-| jobs | Stores job listings |
-| applications | Stores job applications |
-
-### Database Schema
-
-The SQL schema is located at:
-
-```text
-src/config/schema.sql
-```
-
-Run the schema using PostgreSQL:
-
-```sql
-CREATE TABLE IF NOT EXISTS users (...);
-CREATE TABLE IF NOT EXISTS jobs (...);
-CREATE TABLE IF NOT EXISTS applications (...);
-```
-
-For the complete table definitions, execute the SQL statements in `src/config/schema.sql`.
-
----
-
-## 7. Running the Backend Server
-
-### Development Mode
-
-```bash
-npm run dev
-```
-
-Windows PowerShell:
+## Run and verify
 
 ```powershell
 npm.cmd run dev
 ```
 
-### Production Mode
+Production start command:
 
-```bash
-npm start
+```powershell
+npm.cmd start
 ```
 
-Expected output:
-
-```text
-JobHub Backend running on http://localhost:5000
-```
-
-### Test Backend
-
-Open your browser:
-
-```text
-http://localhost:5000/
-```
-
-Expected response:
-
-```json
-{
-  "success": true,
-  "message": "JobHub Backend is running!"
-}
-```
-
-Health Check:
+Health check:
 
 ```text
 GET http://localhost:5000/api/health
 ```
 
----
+The route returns `200` with `database: "connected"` when PostgreSQL responds to `SELECT 1`, or `503` with a generic unavailable message if the database cannot be reached.
 
-## 8. API Endpoints
+Run the automated API and authentication tests:
 
-Base URL:
-
-```text
-http://localhost:5000
+```powershell
+npm.cmd test
 ```
 
-### Authentication APIs
+The automated tests exercise registration, password hashing, JWT and role checks, rate limits, job search/posting, application ownership, file validation, error handling, and parameterized SQL through database stubs. They do not replace live PostgreSQL integration or end-to-end tests.
 
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/api/auth` | Test authentication API |
-| POST | `/api/auth/register` | Register a new user |
-| POST | `/api/auth/login` | Login user |
-| GET | `/api/auth/profile` | Access protected user profile |
+## Authentication API
 
-### Job APIs
+- `POST /api/auth/register` accepts JSON or multipart form data. Student fields: `role=student`, `name`, `email`, `phone`, `password`, `confirmPassword`, `educationLevel`, `school`, `major`, `termsAccepted`, and `privacyAccepted`; optional file field `cv`.
+- Employer fields: `role=employer`, `companyName`, `contactName`, `email`, `phone`, `password`, `confirmPassword`, `website`, `industry`, `address`, `description`, `termsAccepted`, and `privacyAccepted`; optional file field `logo`.
+- `POST /api/auth/login` accepts JSON `{ "email": "...", "password": "..." }`.
+- `GET /api/auth/me` requires `Authorization: Bearer <JWT>`.
+- `POST /api/auth/logout` revokes the authenticated token.
 
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/api/jobs` | Test Job API |
+Successful registration and login return `{ "success": true, "token": "...", "user": { "id": 1, "name": "...", "email": "...", "role": "student|employer|admin" } }`. Password hashes and upload bytes are never returned. Tokens expire after eight hours. Logout revokes the token server-side and clears the client session.
 
-### Application APIs
+Optional CV/logo files are validated, limited to 5 MB, and stored as PostgreSQL `BYTEA` with metadata in the matching profile table. An employer can download a CV only for an application to a job owned by that employer; a student can download their own application CV. Company logos are served only for verified public companies.
 
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/api/applications` | Test Application API |
+## Application API
 
-*Note: Job and Application endpoints are currently test routes. Full CRUD functionality is planned for future development.*
+All protected routes require a bearer token. Role requirements are enforced by the backend, and ownership is checked in SQL for every employer/student resource.
 
----
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| GET/PUT | `/api/profile` | Student | Read/update student profile |
+| GET | `/api/companies` | Public | List verified company profiles |
+| GET | `/api/companies/:id` | Public | Read a verified company profile |
+| GET | `/api/companies/:id/logo` | Public | Read a verified company logo |
+| GET/PUT | `/api/companies/me` | Employer | Read/update owned company profile |
+| GET | `/api/jobs`, `/api/jobs/:id` | Public | Search/open job details |
+| GET | `/api/jobs/mine`, `/api/jobs/mine/:id` | Employer | List/read owned jobs |
+| POST | `/api/jobs`, `/api/jobs/starter` | Employer | Create a job or starter set |
+| PUT/DELETE | `/api/jobs/:id` | Employer | Update or soft-remove owned job |
+| POST | `/api/applications/job/:jobId` | Student | Apply to an open, eligible job |
+| GET | `/api/applications/me` | Student | List own applications and interview info |
+| GET | `/api/applications/job/:jobId` | Employer | List applicants for an owned job |
+| PATCH | `/api/applications/:id/status` | Employer | Update status/private interview notes |
+| POST | `/api/applications/:id/withdraw` | Student | Withdraw an eligible own application |
+| GET | `/api/applications/:id/cv` | Student/employer participant | Download an uploaded CV |
+| GET/POST/DELETE | `/api/saved`, `/api/saved/:jobId` | Student | List/save/remove saved jobs |
+| GET/POST | `/api/messages` | Student/employer participant | Read/send application messages |
+| GET/POST | `/api/interviews` | Student/employer | List own interviews / schedule as employer |
+| PATCH | `/api/interviews/:id/cancel` | Employer | Cancel an owned interview |
+| POST | `/api/reports/jobs/:jobId` | Public | Report a job |
+| GET/PATCH | `/api/admin/*` | Admin | Dashboard, management, verification, moderation, reports |
+| GET | `/api/dashboard` | Employer | Employer job/application analytics |
 
-## 9. Authentication
+The exact request and response behavior is documented in [docs/api-documentation.md](./docs/api-documentation.md).
 
-JobHub uses JWT (JSON Web Token) to authenticate users.
+## Product limitations
 
-### Registration
+- The two SQL migrations are additive and must be applied in order; there is no migration runner.
+- No live PostgreSQL integration test has been run from this environment because database credentials are not configured.
+- Subscription plans are informational only. Billing and plan enforcement are not implemented.
+- File uploads are stored in PostgreSQL `BYTEA`; use an appropriately sized database and backups.
 
-Endpoint:
-
-```text
-POST /api/auth/register
-```
-
-Request Body:
-
-```json
-{
-  "full_name": "John Doe",
-  "email": "john@example.com",
-  "password": "Password123",
-  "role": "job_seeker"
-}
-```
-
-Supported roles:
-
-- `job_seeker`
-- `employer`
-
-### Login
-
-Endpoint:
-
-```text
-POST /api/auth/login
-```
-
-Request Body:
-
-```json
-{
-  "email": "john@example.com",
-  "password": "Password123"
-}
-```
-
-A successful login returns a JWT token and user information.
-
-### Protected Routes
-
-To access protected APIs, include the JWT token in the request header:
-
-```text
-Authorization: Bearer YOUR_JWT_TOKEN
-```
-
-The authentication middleware verifies the token before allowing access.
-
----
-
-## 10. Error Handling
-
-The backend uses HTTP status codes to indicate request results.
-
-| Status Code | Description |
-|---|---|
-| 200 | Request successful |
-| 201 | Resource created |
-| 400 | Bad request |
-| 401 | Unauthorized |
-| 403 | Forbidden / Invalid token |
-| 404 | Resource not found |
-| 409 | Conflict |
-| 500 | Internal server error |
-
----
-
-## 11. Testing
-
-Use Postman to test the backend APIs.
-
-Recommended testing sequence:
-
-1. Start PostgreSQL.
-2. Start the JobHub backend server.
-3. Test the health check endpoint.
-4. Test user registration.
-5. Test user login.
-6. Test protected profile API without a token.
-7. Test protected profile API with a valid token.
-
----
-
-## 12. Security Practices
-
-- Hash passwords using bcryptjs.
-- Never store plain-text passwords.
-- Use JWT for authentication.
-- Keep database credentials in `.env`.
-- Never commit `.env` or expose JWT secrets.
-- Validate user input before database operations.
-- Use parameterized SQL queries to help prevent SQL injection.
-
----
-
-## 13. Development Team
-
-**Project:** JobHub
-
-**Team Members and Responsibilities**
+## Team
 
 | Member | Role |
 |---|---|
@@ -380,38 +190,4 @@ Recommended testing sequence:
 | CHAN SETHA | Backend Developer |
 | LEAP | DevOps Engineer |
 
----
-
-## 14. Development Status
-
-### Completed
-
-- [x] Node.js and Express.js setup
-- [x] PostgreSQL database connection
-- [x] Database schema creation
-- [x] User Registration API
-- [x] Password Hashing
-- [x] User Login API
-- [x] JWT Token Generation
-- [x] JWT Authentication Middleware
-- [x] Protected Profile API route
-
-### In Progress / Upcoming
-
-- [ ] Complete JWT Middleware testing
-- [ ] Job CRUD APIs
-- [ ] Job Application APIs
-- [ ] Role-based Authorization
-- [ ] Input Validation Improvements
-- [ ] Frontend Integration
-- [ ] Production Deployment
-
----
-
-## 15. License
-
 This project is developed for educational purposes as part of the Passerelles Numériques Cambodia (PNC) team project.
-
----
-
-**JobHub Backend — Connecting Students with Opportunities.**
