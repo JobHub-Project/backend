@@ -20,10 +20,16 @@ test('loads validated PostgreSQL, JWT, port, and CORS configuration', () => {
   assert.equal(config.database.host, '127.0.0.1');
   assert.equal(config.database.port, 5432);
   assert.equal(config.jwtSecret, validEnvironment.JWT_SECRET);
+  assert.equal(config.googleClientId, null);
   assert.deepEqual(config.corsOrigins, [
     'http://localhost:5500',
     'http://127.0.0.1:5500',
   ]);
+});
+
+test('loads an optional Google OAuth client ID', () => {
+  const config = loadConfig({ ...validEnvironment, GOOGLE_CLIENT_ID: '  public-client-id  ' });
+  assert.equal(config.googleClientId, 'public-client-id');
 });
 
 test('accepts a PostgreSQL connection URL without exposing it in other config fields', () => {

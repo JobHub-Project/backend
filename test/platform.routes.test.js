@@ -224,6 +224,24 @@ test('admin lists and moderation actions are role-gated and use validated parame
   assert.equal(denied.status, 403);
 
   const adminHeaders = { Authorization: auth('admin', 1), 'Content-Type': 'application/json' };
+  const employerDenied = await fetch(`${baseUrl}/api/admin/users`, {
+    headers: { Authorization: auth('employer', 8) },
+  });
+  assert.equal(employerDenied.status, 403);
+
+  const studentDashboard = await fetch(`${baseUrl}/api/admin/dashboard`, {
+    headers: studentHeaders,
+  });
+  assert.equal(studentDashboard.status, 403);
+  const employerDashboard = await fetch(`${baseUrl}/api/admin/dashboard`, {
+    headers: { Authorization: auth('employer', 8) },
+  });
+  assert.equal(employerDashboard.status, 403);
+  const adminDashboard = await fetch(`${baseUrl}/api/admin/dashboard`, {
+    headers: adminHeaders,
+  });
+  assert.equal(adminDashboard.status, 200);
+
   const users = await fetch(`${baseUrl}/api/admin/users?q=Sam&role=student&status=active`, {
     headers: adminHeaders,
   });

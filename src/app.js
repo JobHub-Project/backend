@@ -15,7 +15,14 @@ const { createSavedRouter } = require('./routes/saved.routes');
 const { createAuthMiddleware, requireRoles } = require('./middleware/auth.middleware');
 const { errorMiddleware, notFoundMiddleware } = require('./middleware/error.middleware');
 
-function createApp({ database, jwtSecret, corsOrigins = [], logger = console }) {
+function createApp({
+  database,
+  jwtSecret,
+  googleClientId,
+  googleTokenVerifier,
+  corsOrigins = [],
+  logger = console,
+}) {
   if (!database || typeof database.query !== 'function') {
     throw new TypeError('A PostgreSQL-compatible database pool is required');
   }
@@ -36,7 +43,13 @@ function createApp({ database, jwtSecret, corsOrigins = [], logger = console }) 
   app.use(express.json({ limit: '1mb' }));
 
   app.use('/api/health', createHealthRouter(database, logger));
-  app.use('/api/auth', createAuthRouter({ database, jwtSecret, logger }));
+  app.use('/api/auth', createAuthRouter({
+    database,
+    jwtSecret,
+    googleClientId,
+    googleTokenVerifier,
+    logger,
+  }));
   app.use('/api/profile', authenticate, authorizeRoles('student'), createProfileRouter(database));
   app.use('/api/companies', createCompanyRouter(database, {
     authenticate,
