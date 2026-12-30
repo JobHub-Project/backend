@@ -8,6 +8,7 @@ REST API foundation for JobHub, a bilingual job board connecting students, job s
 - Express application with JSON request parsing, configurable CORS, and centralized JSON 404/error handling.
 - `GET /api/health` checks the database connection and reports unavailable status without returning database diagnostics.
 - Student/employer registration, login, current-user lookup, bcrypt password hashing, and HS256 JWT authentication.
+- Optional Google sign-in for existing accounts and Google-based student registration with profile and consent collection.
 - `POST /api/auth/logout` revokes the current token; protected requests check the PostgreSQL token denylist and current account status/role.
 - Frontend `student` role is stored as database `job_seeker`; API responses and tokens normalize it back to `student`.
 - Registration persists the frontend's profile fields, consent timestamps, and optional CV/logo files.
@@ -85,7 +86,7 @@ npm.cmd ci
 Copy-Item .env.example .env
 ```
 
-Edit `.env` with your local PostgreSQL credentials and a private JWT secret of at least 32 bytes. Never commit `.env` or share its values. You can configure PostgreSQL with either:
+Edit `.env` with your local PostgreSQL credentials and a private JWT secret of at least 32 bytes. Never commit `.env` or share its values. Google sign-in is optional; configure `GOOGLE_CLIENT_ID` with a Google OAuth Web Client ID to enable it. In Google Cloud Console, add the exact frontend origin to the OAuth client's authorized JavaScript origins. Do not put a client secret in the frontend or share it. You can configure PostgreSQL with either:
 
 - `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD`; or
 - `DATABASE_URL` using the `postgres://` or `postgresql://` scheme.
@@ -136,6 +137,8 @@ The automated tests exercise registration, password hashing, JWT and role checks
 - `POST /api/auth/register` accepts JSON or multipart form data. Student fields: `role=student`, `name`, `email`, `phone`, `password`, `confirmPassword`, `educationLevel`, `school`, `major`, `termsAccepted`, and `privacyAccepted`; optional file field `cv`.
 - Employer fields: `role=employer`, `companyName`, `contactName`, `email`, `phone`, `password`, `confirmPassword`, `website`, `industry`, `address`, `description`, `termsAccepted`, and `privacyAccepted`; optional file field `logo`.
 - `POST /api/auth/login` accepts JSON `{ "email": "...", "password": "..." }`.
+- `GET /api/auth/google/config` reports whether Google sign-in is configured and returns its public client ID.
+- `POST /api/auth/google` accepts a Google Identity Services ID token as `credential`. Existing users sign in with their current role. New Google users complete student profile fields and accept the Terms of Service and Privacy Policy before their student account is created.
 - `GET /api/auth/me` requires `Authorization: Bearer <JWT>`.
 - `POST /api/auth/logout` revokes the authenticated token.
 

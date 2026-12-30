@@ -83,6 +83,9 @@ function loadConfig(env = process.env) {
   return Object.freeze({
     port,
     jwtSecret,
+    googleClientId: typeof env.GOOGLE_CLIENT_ID === 'string' && env.GOOGLE_CLIENT_ID.trim()
+      ? env.GOOGLE_CLIENT_ID.trim()
+      : null,
     database: Object.freeze(database),
     corsOrigins: Object.freeze(parseCorsOrigins(env.CORS_ORIGINS)),
   });

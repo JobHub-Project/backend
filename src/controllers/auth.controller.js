@@ -1,6 +1,7 @@
 const bcrypt = require('bcryptjs');
 const crypto = require('node:crypto');
 const jwt = require('jsonwebtoken');
+const { OAuth2Client } = require('google-auth-library');
 const { createHttpError } = require('../errors/http-error');
 const { toDatabaseRole, toFrontendRole } = require('../auth/roles');
 
@@ -237,7 +238,158 @@ function createToken(row, jwtSecret) {
   return { token, user };
 }
 
-function createAuthController({ database, jwtSecret, logger = console }) {
+function createAuthController({
+  database,
+  jwtSecret,
+  googleClientId,
+  googleTokenVerifier,
+  logger = console,
+}) {
+  const googleClient = googleClientId ? new OAuth2Client(googleClientId) : null;
+  const verifyGoogleToken = googleTokenVerifier || (googleClient
+    ? async (credential) => {
+      const ticket = await googleClient.verifyIdToken({
+        idToken: credential,
+        audience: googleClientId,
+      });
+      return ticket.getPayload();
+    }
+    : null);
+
+  function googleConfig(_req, res) {
+    return res.status(200).json({
+      success: true,
+      enabled: Boolean(googleClientId),
+      clientId: googleClientId || null,
+    });
+  }
+
+  async function findUserByEmail(email) {
+    const result = await database.query(
+      `SELECT u.id, u.full_name, u.email, u.role, u.company_name,
+              COALESCE(sp.phone, ep.contact_phone) AS phone
+       FROM users u
+       LEFT JOIN student_profiles sp ON sp.user_id = u.id
+       LEFT JOIN employer_profiles ep ON ep.user_id = u.id
+       WHERE LOWER(u.email) = $1
+       LIMIT 1`,
+      [email],
+    );
+    return result.rows[0];
+  }
+
+  async function googleLogin(req, res) {
+    if (!googleClientId || !verifyGoogleToken) {
+      return res.status(503).json({
+        success: false,
+        error: { message: 'Google sign-in is not configured' },
+      });
+    }
+
+    const credential = requiredText(req.body || {}, ['credential'], 'Google credential', 8192);
+    let claims;
+    try {
+      claims = await verifyGoogleToken(credential);
+    } catch (error) {
+      logger.error('Google ID token verification failed:', error);
+      throw createHttpError(401, 'Google sign-in could not be verified');
+    }
+
+    if (
+      !claims ||
+      typeof claims.sub !== 'string' ||
+      !claims.sub ||
+      typeof claims.email !== 'string' ||
+      claims.email_verified !== true
+    ) {
+      throw createHttpError(401, 'Google sign-in requires a verified Google email');
+    }
+
+    const email = claims.email.trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(email) || email.length > 150) {
+      throw createHttpError(401, 'Google sign-in returned an invalid email address');
+    }
+
+    const existingUser = await findUserByEmail(email);
+    if (existingUser) {
+      return res.status(200).json({ success: true, ...createToken(existingUser, jwtSecret) });
+    }
+
+    const body = req.body || {};
+    const hasProfileDetails = ['phone', 'educationLevel', 'school', 'major'].some(
+      (field) => typeof body[field] === 'string' && body[field].trim(),
+    );
+    if (!hasProfileDetails) {
+      const profileName = typeof claims.name === 'string' && claims.name.trim()
+        ? claims.name.trim().slice(0, 150)
+        : email.slice(0, email.indexOf('@')).slice(0, 150);
+      return res.status(200).json({
+        success: true,
+        registrationRequired: true,
+        profile: { name: profileName, email },
+      });
+    }
+
+    const phone = requiredText(body, ['phone'], 'Phone number', 50);
+    const educationLevel = requiredText(body, ['educationLevel'], 'Education level', 100);
+    const school = requiredText(body, ['school'], 'School', 200);
+    const major = requiredText(body, ['major'], 'Major', 200);
+    validateConsent(body, 'termsAccepted', 'Terms of Service');
+    validateConsent(body, 'privacyAccepted', 'Privacy Policy');
+
+    const name = typeof claims.name === 'string' && claims.name.trim()
+      ? claims.name.trim().slice(0, 150)
+      : email.slice(0, email.indexOf('@')).slice(0, 150);
+    const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
+    const client = await database.connect();
+    let transactionStarted = false;
+
+    try {
+      await client.query('BEGIN');
+      transactionStarted = true;
+      const userResult = await client.query(
+        `INSERT INTO users (full_name, email, password_hash, role, company_name)
+         VALUES ($1, $2, $3, $4, NULL)
+         ON CONFLICT (email) DO NOTHING
+         RETURNING id, full_name, email, role, company_name`,
+        [name, email, passwordHash, toDatabaseRole('student')],
+      );
+      const user = userResult.rows[0];
+      if (!user) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        const concurrentUser = await findUserByEmail(email);
+        if (!concurrentUser) throw new Error('Google account could not be found after a registration conflict');
+        return res.status(200).json({ success: true, ...createToken(concurrentUser, jwtSecret) });
+      }
+
+      const consentedAt = new Date();
+      await client.query(
+        `INSERT INTO student_profiles
+          (user_id, phone, education_level, school, major, terms_accepted_at, privacy_accepted_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [user.id, phone, educationLevel, school, major, consentedAt, consentedAt],
+      );
+      await client.query('COMMIT');
+      transactionStarted = false;
+      return res.status(201).json({
+        success: true,
+        ...createToken({ ...user, phone }, jwtSecret),
+      });
+    } catch (error) {
+      if (transactionStarted) {
+        try {
+          await client.query('ROLLBACK');
+        } catch (rollbackError) {
+          logger.error('Failed to roll back Google account registration:', rollbackError);
+        }
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async function register(req, res) {
     const registration = validateRegistration(req.body || {}, req.files);
     const passwordHash = await bcrypt.hash(registration.password, 12);
@@ -401,7 +553,7 @@ function createAuthController({ database, jwtSecret, logger = console }) {
     return res.status(200).json({ success: true, message: 'Logged out' });
   }
 
-  return { register, login, currentUser, logout };
+  return { register, login, googleConfig, googleLogin, currentUser, logout };
 }
 
 module.exports = {

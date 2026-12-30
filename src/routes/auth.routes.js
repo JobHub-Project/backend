@@ -25,9 +25,21 @@ function uploadErrorMiddleware(error, _req, _res, next) {
   return next(createHttpError(400, message));
 }
 
-function createAuthRouter({ database, jwtSecret, logger }) {
+function createAuthRouter({
+  database,
+  jwtSecret,
+  googleClientId,
+  googleTokenVerifier,
+  logger,
+}) {
   const router = express.Router();
-  const controller = createAuthController({ database, jwtSecret, logger });
+  const controller = createAuthController({
+    database,
+    jwtSecret,
+    googleClientId,
+    googleTokenVerifier,
+    logger,
+  });
   const authenticate = createAuthMiddleware(jwtSecret, database);
   const registrationLimiter = rateLimit({
     windowMs: 60 * 60 * 1000,
@@ -52,6 +64,8 @@ function createAuthRouter({ database, jwtSecret, logger }) {
     controller.register,
   );
   router.post('/login', loginLimiter, controller.login);
+  router.get('/google/config', controller.googleConfig);
+  router.post('/google', loginLimiter, controller.googleLogin);
   router.get('/me', authenticate, controller.currentUser);
   router.post('/logout', authenticate, controller.logout);
 

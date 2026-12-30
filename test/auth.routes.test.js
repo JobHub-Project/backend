@@ -129,11 +129,12 @@ function createMemoryDatabase() {
   };
 }
 
-async function withServer(t, database) {
+async function withServer(t, database, authOptions = {}) {
   const app = createApp({
     database,
     jwtSecret: JWT_SECRET,
     corsOrigins: [],
+    ...authOptions,
     logger: { error() {} },
   });
   const server = app.listen(0, '127.0.0.1');
@@ -305,6 +306,135 @@ test('login issues a normalized-role JWT and rejects incorrect credentials', asy
   const failure = await login('Incorrect123');
   assert.equal(failure.response.status, 401);
   assert.equal(failure.body.error.message, 'Invalid email or password');
+});
+
+test('registers a Google student after collecting the required profile and consent', async (t) => {
+  const database = createMemoryDatabase();
+  const baseUrl = await withServer(t, database, {
+    googleClientId: 'google-client-id',
+    googleTokenVerifier: async (credential) => {
+      assert.equal(credential, 'google-id-token');
+      return {
+        sub: 'google-subject-1',
+        email: 'new.student@gmail.com',
+        email_verified: true,
+        name: 'Google Student',
+      };
+    },
+  });
+
+  const config = await fetch(`${baseUrl}/api/auth/google/config`);
+  assert.deepEqual(await config.json(), {
+    success: true,
+    enabled: true,
+    clientId: 'google-client-id',
+  });
+
+  const start = await fetch(`${baseUrl}/api/auth/google`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ credential: 'google-id-token' }),
+  });
+  const startBody = await start.json();
+  assert.equal(start.status, 200);
+  assert.equal(startBody.registrationRequired, true);
+  assert.deepEqual(startBody.profile, {
+    name: 'Google Student',
+    email: 'new.student@gmail.com',
+  });
+  assert.equal(database.users.length, 0);
+
+  const incomplete = await fetch(`${baseUrl}/api/auth/google`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      credential: 'google-id-token',
+      phone: '+85512345678',
+      educationLevel: "Bachelor's Degree",
+      school: 'PNC',
+      major: 'Software Development',
+    }),
+  });
+  assert.equal(incomplete.status, 400);
+  assert.match((await incomplete.json()).error.message, /Terms of Service must be accepted/);
+  assert.equal(database.users.length, 0);
+
+  const complete = await fetch(`${baseUrl}/api/auth/google`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      credential: 'google-id-token',
+      phone: '+85512345678',
+      educationLevel: "Bachelor's Degree",
+      school: 'PNC',
+      major: 'Software Development',
+      termsAccepted: true,
+      privacyAccepted: true,
+    }),
+  });
+  const completeBody = await complete.json();
+  assert.equal(complete.status, 201);
+  assert.equal(completeBody.user.name, 'Google Student');
+  assert.equal(completeBody.user.email, 'new.student@gmail.com');
+  assert.equal(completeBody.user.role, 'student');
+  assert.equal(completeBody.user.phone, '+85512345678');
+  assert.equal(database.users[0].role, 'job_seeker');
+  assert.equal(database.studentProfiles.get(completeBody.user.id).school, 'PNC');
+  assert.equal(jwt.verify(completeBody.token, JWT_SECRET).role, 'student');
+});
+
+test('Google sign-in reuses existing accounts and rejects unverified email claims', async (t) => {
+  const database = createMemoryDatabase();
+  let claims = {
+    sub: 'google-subject-2',
+    email: 'student@example.com',
+    email_verified: true,
+    name: 'Student Test',
+  };
+  const baseUrl = await withServer(t, database, {
+    googleClientId: 'google-client-id',
+    googleTokenVerifier: async () => claims,
+  });
+  await postForm(baseUrl, studentForm());
+
+  const response = await fetch(`${baseUrl}/api/auth/google`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ credential: 'google-id-token' }),
+  });
+  const body = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(body.user.role, 'student');
+  assert.equal(database.users.length, 1);
+
+  claims = { ...claims, email_verified: false };
+  const rejected = await fetch(`${baseUrl}/api/auth/google`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ credential: 'google-id-token' }),
+  });
+  assert.equal(rejected.status, 401);
+  assert.match((await rejected.json()).error.message, /verified Google email/);
+  assert.equal(database.users.length, 1);
+});
+
+test('reports Google sign-in as unavailable until a client ID is configured', async (t) => {
+  const baseUrl = await withServer(t, createMemoryDatabase());
+
+  const config = await fetch(`${baseUrl}/api/auth/google/config`);
+  assert.deepEqual(await config.json(), {
+    success: true,
+    enabled: false,
+    clientId: null,
+  });
+
+  const response = await fetch(`${baseUrl}/api/auth/google`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ credential: 'google-id-token' }),
+  });
+  assert.equal(response.status, 503);
+  assert.match((await response.json()).error.message, /not configured/);
 });
 
 test('protects the current-user endpoint and rejects invalid JWTs', async (t) => {

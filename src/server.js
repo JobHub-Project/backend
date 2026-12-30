@@ -9,6 +9,7 @@ const database = createPool(config.database);
 const app = createApp({
   database,
   jwtSecret: config.jwtSecret,
+  googleClientId: config.googleClientId,
   corsOrigins: config.corsOrigins,
 });
 const server = app.listen(config.port, () => {
