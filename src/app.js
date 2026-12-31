@@ -21,6 +21,7 @@ function createApp({
   googleClientId,
   googleTokenVerifier,
   corsOrigins = [],
+  trustProxy = false,
   logger = console,
 }) {
   if (!database || typeof database.query !== 'function') {
@@ -31,6 +32,7 @@ function createApp({
   const app = express();
   const authenticate = createAuthMiddleware(jwtSecret, database);
   const authorizeRoles = (...roles) => requireRoles(...roles);
+  app.set('trust proxy', trustProxy);
   app.disable('x-powered-by');
   app.use(cors({
     origin(origin, callback) {

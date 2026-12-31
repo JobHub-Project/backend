@@ -1,3 +1,5 @@
+const { isIP } = require('node:net');
+
 const DEFAULT_CORS_ORIGINS = [
   'http://localhost:5500',
   'http://127.0.0.1:5500',
@@ -47,6 +49,22 @@ function parseCorsOrigins(value) {
   return [...new Set(origins)];
 }
 
+function parseTrustedProxies(value) {
+  if (value === undefined || (typeof value === 'string' && value.trim() === '')) {
+    return false;
+  }
+  if (typeof value !== 'string') {
+    throw new Error('TRUST_PROXY must be a comma-separated list of IP addresses');
+  }
+
+  const addresses = value.split(',').map((address) => address.trim());
+  if (addresses.some((address) => isIP(address) === 0)) {
+    throw new Error('TRUST_PROXY must be a comma-separated list of IP addresses');
+  }
+
+  return Object.freeze(addresses);
+}
+
 function loadConfig(env = process.env) {
   const port = parsePort(env.PORT || '5000', 'PORT');
   const jwtSecret = requiredValue(env, 'JWT_SECRET');
@@ -88,6 +106,7 @@ function loadConfig(env = process.env) {
       : null,
     database: Object.freeze(database),
     corsOrigins: Object.freeze(parseCorsOrigins(env.CORS_ORIGINS)),
+    trustProxy: parseTrustedProxies(env.TRUST_PROXY),
   });
 }
 

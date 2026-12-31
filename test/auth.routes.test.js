@@ -308,6 +308,26 @@ test('login issues a normalized-role JWT and rejects incorrect credentials', asy
   assert.equal(failure.body.error.message, 'Invalid email or password');
 });
 
+test('login rate limits use client IPs only behind the configured proxy', async (t) => {
+  const baseUrl = await withServer(t, createMemoryDatabase(), {
+    trustProxy: ['127.0.0.1'],
+  });
+  const login = async (clientIp) => fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Forwarded-For': clientIp,
+    },
+    body: JSON.stringify({ email: 'unknown@example.com', password: 'WrongPassword1' }),
+  });
+
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    assert.equal((await login('198.51.100.10')).status, 401);
+  }
+  assert.equal((await login('198.51.100.10')).status, 429);
+  assert.equal((await login('198.51.100.11')).status, 401);
+});
+
 test('registers a Google student after collecting the required profile and consent', async (t) => {
   const database = createMemoryDatabase();
   const baseUrl = await withServer(t, database, {

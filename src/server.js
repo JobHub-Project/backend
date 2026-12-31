@@ -11,6 +11,7 @@ const app = createApp({
   jwtSecret: config.jwtSecret,
   googleClientId: config.googleClientId,
   corsOrigins: config.corsOrigins,
+  trustProxy: config.trustProxy,
 });
 const server = app.listen(config.port, () => {
   console.log(`JobHub API listening on http://localhost:${config.port}`);
