@@ -1,3 +1,5 @@
+const { isIP } = require('node:net');
+
 const DEFAULT_CORS_ORIGINS = [
   'http://localhost:5500',
   'http://127.0.0.1:5500',
@@ -47,6 +49,22 @@ function parseCorsOrigins(value) {
   return [...new Set(origins)];
 }
 
+function parseTrustedProxies(value) {
+  if (value === undefined || (typeof value === 'string' && value.trim() === '')) {
+    return false;
+  }
+  if (typeof value !== 'string') {
+    throw new Error('TRUST_PROXY must be a comma-separated list of IP addresses');
+  }
+
+  const addresses = value.split(',').map((address) => address.trim());
+  if (addresses.some((address) => isIP(address) === 0)) {
+    throw new Error('TRUST_PROXY must be a comma-separated list of IP addresses');
+  }
+
+  return Object.freeze(addresses);
+}
+
 function loadConfig(env = process.env) {
   const port = parsePort(env.PORT || '5000', 'PORT');
   const jwtSecret = requiredValue(env, 'JWT_SECRET');
@@ -86,8 +104,32 @@ function loadConfig(env = process.env) {
     googleClientId: typeof env.GOOGLE_CLIENT_ID === 'string' && env.GOOGLE_CLIENT_ID.trim()
       ? env.GOOGLE_CLIENT_ID.trim()
       : null,
+    appBaseUrl: typeof env.APP_BASE_URL === 'string' && env.APP_BASE_URL.trim()
+      ? env.APP_BASE_URL.trim()
+      : 'http://localhost:5500',
+    resendApiKey: typeof env.RESEND_API_KEY === 'string' && env.RESEND_API_KEY.trim()
+      ? env.RESEND_API_KEY.trim()
+      : null,
+    emailFrom: typeof env.EMAIL_FROM === 'string' && env.EMAIL_FROM.trim()
+      ? env.EMAIL_FROM.trim()
+      : null,
+    stripeSecretKey: typeof env.STRIPE_SECRET_KEY === 'string' && env.STRIPE_SECRET_KEY.trim()
+      ? env.STRIPE_SECRET_KEY.trim()
+      : null,
+    stripeWebhookSecret: typeof env.STRIPE_WEBHOOK_SECRET === 'string' && env.STRIPE_WEBHOOK_SECRET.trim()
+      ? env.STRIPE_WEBHOOK_SECRET.trim()
+      : null,
+    stripePriceIds: Object.freeze({
+      premium: typeof env.STRIPE_PRICE_PREMIUM === 'string' && env.STRIPE_PRICE_PREMIUM.trim()
+        ? env.STRIPE_PRICE_PREMIUM.trim()
+        : null,
+      business: typeof env.STRIPE_PRICE_BUSINESS === 'string' && env.STRIPE_PRICE_BUSINESS.trim()
+        ? env.STRIPE_PRICE_BUSINESS.trim()
+        : null,
+    }),
     database: Object.freeze(database),
     corsOrigins: Object.freeze(parseCorsOrigins(env.CORS_ORIGINS)),
+    trustProxy: parseTrustedProxies(env.TRUST_PROXY),
   });
 }
 

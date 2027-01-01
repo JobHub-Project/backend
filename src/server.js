@@ -2,15 +2,27 @@ require('dotenv').config();
 
 const { loadConfig } = require('./config/env');
 const { createPool } = require('./config/db');
+const { createMailer } = require('./services/mailer');
 const { createApp } = require('./app');
 
 const config = loadConfig();
 const database = createPool(config.database);
+const mailer = createMailer({
+  resendApiKey: config.resendApiKey,
+  emailFrom: config.emailFrom,
+  appBaseUrl: config.appBaseUrl,
+});
 const app = createApp({
   database,
   jwtSecret: config.jwtSecret,
   googleClientId: config.googleClientId,
+  mailer,
+  appBaseUrl: config.appBaseUrl,
+  stripeSecretKey: config.stripeSecretKey,
+  stripeWebhookSecret: config.stripeWebhookSecret,
+  stripePriceIds: config.stripePriceIds,
   corsOrigins: config.corsOrigins,
+  trustProxy: config.trustProxy,
 });
 const server = app.listen(config.port, () => {
   console.log(`JobHub API listening on http://localhost:${config.port}`);

@@ -14,7 +14,7 @@ Protected requests use `Authorization: Bearer <JWT>`. All API errors use `{ "suc
 | GET | `/auth/me` | Authenticated | Return the current safe user object |
 | POST | `/auth/logout` | Authenticated | Revoke the current JWT |
 
-Registration accepts JSON or `multipart/form-data`. Student fields are `role=student`, `name`, `email`, `phone`, `password`, `confirmPassword`, `educationLevel`, `school`, `major`, `termsAccepted`, and `privacyAccepted`, with optional `cv`. Employer fields are `role=employer`, `companyName`, `contactName`, `email`, `phone`, `password`, `confirmPassword`, `website`, `industry`, `address`, `description`, `termsAccepted`, and `privacyAccepted`, with optional `logo`. Uploads are limited to 5 MB and signature-checked before storage in PostgreSQL.
+Registration accepts JSON or `multipart/form-data`. Student fields are `role=student` (or `job_seeker`), `name`, `email`, `phone`, `password`, `confirmPassword`, `educationLevel`, `school`, `major`, `termsAccepted`, and `privacyAccepted`; optional student profile fields are `location`, `education`, `skills`, and `cv`. Employer fields are `role=employer`, `companyName`, `contactName`, `email`, `phone`, `password`, `confirmPassword`, `website`, `industry`, `address`, `description`, `termsAccepted`, and `privacyAccepted`, with optional `logo`. Uploads are limited to 5 MB and signature-checked before storage in PostgreSQL.
 
 The API maps frontend role `student` to database role `job_seeker`; employer/admin are unchanged. Public registration cannot create admins. Passwords require at least eight characters, a number, and no more than 72 UTF-8 bytes. Email is normalized and unique. Terms/privacy acceptance is required. Login and registration are rate limited.
 

@@ -76,11 +76,14 @@ function createMemoryDatabase() {
             education_level: values[2],
             school: values[3],
             major: values[4],
-            terms_accepted_at: values[5],
-            privacy_accepted_at: values[6],
-            cv_file_name: values[7],
-            cv_mime_type: values[8],
-            cv_data: values[9],
+            location: values[5],
+            education: values[6],
+            skills: values[7],
+            terms_accepted_at: values[8],
+            privacy_accepted_at: values[9],
+            cv_file_name: values[10],
+            cv_mime_type: values[11],
+            cv_data: values[12],
           });
           return { rows: [] };
         }
@@ -159,6 +162,9 @@ function studentForm(email = 'student@example.com') {
   form.set('educationLevel', "Bachelor's Degree");
   form.set('school', 'PNC');
   form.set('major', 'Software Development');
+  form.set('location', 'Phnom Penh');
+  form.set('education', 'Bachelor of Science');
+  form.set('skills', 'JavaScript, PostgreSQL');
   form.set('termsAccepted', 'true');
   form.set('privacyAccepted', 'true');
   return form;
@@ -209,6 +215,9 @@ test('registers students, hashes passwords, maps roles, and stores optional CV d
   assert.notEqual(database.users[0].password_hash, 'Student123');
   assert.equal(await bcrypt.compare('Student123', database.users[0].password_hash), true);
   assert.equal(database.studentProfiles.get(body.user.id).school, 'PNC');
+  assert.equal(database.studentProfiles.get(body.user.id).location, 'Phnom Penh');
+  assert.equal(database.studentProfiles.get(body.user.id).education, 'Bachelor of Science');
+  assert.equal(database.studentProfiles.get(body.user.id).skills, 'JavaScript, PostgreSQL');
   assert.equal(database.studentProfiles.get(body.user.id).cv_file_name, 'resume.pdf');
   assert.deepEqual(database.studentProfiles.get(body.user.id).cv_data, cvData);
   assert.equal(jwt.verify(body.token, JWT_SECRET).role, 'student');
@@ -233,6 +242,16 @@ test('registers employers and stores all company details and optional logo data'
   assert.deepEqual(database.employerProfiles.get(body.user.id).logo_data, logoData);
   assert.equal(database.companies.get(body.user.id).verification_status, 'pending');
   assert.equal(database.companies.get(body.user.id).description, 'A company description.');
+
+  const login = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'employer@example.com', password: 'Employer123' }),
+  });
+  const loginBody = await login.json();
+  assert.equal(login.status, 200);
+  assert.equal(loginBody.user.role, 'employer');
+  assert.equal(jwt.verify(loginBody.token, JWT_SECRET).role, 'employer');
 });
 
 test('rejects duplicate email addresses without creating a second account', async (t) => {
@@ -243,7 +262,25 @@ test('rejects duplicate email addresses without creating a second account', asyn
   const { response, body } = await postForm(baseUrl, studentForm('STUDENT@example.com'));
   assert.equal(response.status, 409);
   assert.equal(body.error.message, 'Email already registered');
+
+  const crossRoleDuplicate = await postForm(baseUrl, employerForm('STUDENT@example.com'));
+  assert.equal(crossRoleDuplicate.response.status, 409);
+  assert.equal(crossRoleDuplicate.body.error.message, 'Email already registered');
   assert.equal(database.users.length, 1);
+});
+
+test('accepts the job_seeker role alias and persists it as the existing student role', async (t) => {
+  const database = createMemoryDatabase();
+  const baseUrl = await withServer(t, database);
+  const form = studentForm('job-seeker@example.com');
+  form.set('role', 'job_seeker');
+
+  const { response, body } = await postForm(baseUrl, form);
+
+  assert.equal(response.status, 201);
+  assert.equal(body.user.role, 'student');
+  assert.equal(database.users[0].role, 'job_seeker');
+  assert.equal(jwt.verify(body.token, JWT_SECRET).role, 'student');
 });
 
 test('rejects invalid email, weak password, and missing required fields', async (t) => {
@@ -308,6 +345,26 @@ test('login issues a normalized-role JWT and rejects incorrect credentials', asy
   assert.equal(failure.body.error.message, 'Invalid email or password');
 });
 
+test('login rate limits use client IPs only behind the configured proxy', async (t) => {
+  const baseUrl = await withServer(t, createMemoryDatabase(), {
+    trustProxy: ['127.0.0.1'],
+  });
+  const login = async (clientIp) => fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Forwarded-For': clientIp,
+    },
+    body: JSON.stringify({ email: 'unknown@example.com', password: 'WrongPassword1' }),
+  });
+
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    assert.equal((await login('198.51.100.10')).status, 401);
+  }
+  assert.equal((await login('198.51.100.10')).status, 429);
+  assert.equal((await login('198.51.100.11')).status, 401);
+});
+
 test('registers a Google student after collecting the required profile and consent', async (t) => {
   const database = createMemoryDatabase();
   const baseUrl = await withServer(t, database, {
@@ -368,6 +425,9 @@ test('registers a Google student after collecting the required profile and conse
       educationLevel: "Bachelor's Degree",
       school: 'PNC',
       major: 'Software Development',
+      location: 'Phnom Penh',
+      education: 'Bachelor of Science',
+      skills: 'JavaScript',
       termsAccepted: true,
       privacyAccepted: true,
     }),
@@ -380,6 +440,9 @@ test('registers a Google student after collecting the required profile and conse
   assert.equal(completeBody.user.phone, '+85512345678');
   assert.equal(database.users[0].role, 'job_seeker');
   assert.equal(database.studentProfiles.get(completeBody.user.id).school, 'PNC');
+  assert.equal(database.studentProfiles.get(completeBody.user.id).location, 'Phnom Penh');
+  assert.equal(database.studentProfiles.get(completeBody.user.id).education, 'Bachelor of Science');
+  assert.equal(database.studentProfiles.get(completeBody.user.id).skills, 'JavaScript');
   assert.equal(jwt.verify(completeBody.token, JWT_SECRET).role, 'student');
 });
 

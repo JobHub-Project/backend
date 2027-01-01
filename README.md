@@ -92,6 +92,7 @@ Edit `.env` with your local PostgreSQL credentials and a private JWT secret of a
 - `DATABASE_URL` using the `postgres://` or `postgresql://` scheme.
 
 `PORT` defaults to `5000`. `CORS_ORIGINS` is a comma-separated list of complete browser origins (scheme, host, and optional port, with no path). Its default allows localhost ports 5500 and 5501.
+When the API is behind a reverse proxy, set `TRUST_PROXY` to the proxy's exact IP address or comma-separated IP addresses. Do not use `*`; requests from untrusted addresses must not be able to spoof forwarded client IPs.
 
 Create the local database only if it does not exist, then apply the base schema followed by the additive migrations in order:
 
@@ -100,9 +101,10 @@ createdb -U postgres jobhub
 psql -U postgres -d jobhub -f database/schema.sql
 psql -U postgres -d jobhub -f database/migrations/001_auth_profiles.sql
 psql -U postgres -d jobhub -f database/migrations/002_platform_features.sql
+psql -U postgres -d jobhub -f database/migrations/003_case_insensitive_user_email.sql
 ```
 
-The migrations are additive and do not drop existing records. Migration 002 widens legacy job/application status constraints while retaining their prior values, backfills missing student profiles, and creates company records from existing employer profiles or jobs. Historical consent remains unknown rather than being fabricated. There is no migration runner yet. Apply each migration once to the configured database.
+The migrations are additive and do not drop existing records. Migration 002 widens legacy job/application status constraints while retaining their prior values, backfills missing student profiles, and creates company records from existing employer profiles or jobs. Migration 003 adds case-insensitive email uniqueness; it stops safely if pre-existing accounts have emails that differ only by case, so those records can be reviewed before applying it. Historical consent remains unknown rather than being fabricated. There is no migration runner yet. Apply each migration once to the configured database.
 
 ## Run and verify
 

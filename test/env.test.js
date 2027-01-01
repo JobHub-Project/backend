@@ -21,10 +21,24 @@ test('loads validated PostgreSQL, JWT, port, and CORS configuration', () => {
   assert.equal(config.database.port, 5432);
   assert.equal(config.jwtSecret, validEnvironment.JWT_SECRET);
   assert.equal(config.googleClientId, null);
+  assert.equal(config.trustProxy, false);
   assert.deepEqual(config.corsOrigins, [
     'http://localhost:5500',
     'http://127.0.0.1:5500',
   ]);
+});
+
+test('trusts only explicitly configured proxy IP addresses', () => {
+  const config = loadConfig({
+    ...validEnvironment,
+    TRUST_PROXY: '172.31.46.70,127.0.0.1',
+  });
+
+  assert.deepEqual(config.trustProxy, ['172.31.46.70', '127.0.0.1']);
+  assert.throws(
+    () => loadConfig({ ...validEnvironment, TRUST_PROXY: '*' }),
+    /TRUST_PROXY must be a comma-separated list of IP addresses/,
+  );
 });
 
 test('loads an optional Google OAuth client ID', () => {
