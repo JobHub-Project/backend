@@ -179,6 +179,9 @@ function validateRegistration(body, files) {
       educationLevel: requiredText(body, ['educationLevel'], 'Education level', 100),
       school: requiredText(body, ['school'], 'School', 200),
       major: requiredText(body, ['major'], 'Major', 200),
+      location: optionalText(body, ['location'], 'Location', 255),
+      education: optionalText(body, ['education'], 'Education', 5000),
+      skills: optionalText(body, ['skills'], 'Skills', 2000),
       file: getRegistrationFile(frontendRole, files),
     };
   } else {
@@ -334,6 +337,9 @@ function createAuthController({
     const educationLevel = requiredText(body, ['educationLevel'], 'Education level', 100);
     const school = requiredText(body, ['school'], 'School', 200);
     const major = requiredText(body, ['major'], 'Major', 200);
+    const location = optionalText(body, ['location'], 'Location', 255);
+    const education = optionalText(body, ['education'], 'Education', 5000);
+    const skills = optionalText(body, ['skills'], 'Skills', 2000);
     validateConsent(body, 'termsAccepted', 'Terms of Service');
     validateConsent(body, 'privacyAccepted', 'Privacy Policy');
 
@@ -366,9 +372,10 @@ function createAuthController({
       const consentedAt = new Date();
       await client.query(
         `INSERT INTO student_profiles
-          (user_id, phone, education_level, school, major, terms_accepted_at, privacy_accepted_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [user.id, phone, educationLevel, school, major, consentedAt, consentedAt],
+          (user_id, phone, education_level, school, major, location, education, skills,
+           terms_accepted_at, privacy_accepted_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [user.id, phone, educationLevel, school, major, location, education, skills, consentedAt, consentedAt],
       );
       await client.query('COMMIT');
       transactionStarted = false;
@@ -382,6 +389,12 @@ function createAuthController({
           await client.query('ROLLBACK');
         } catch (rollbackError) {
           logger.error('Failed to roll back Google account registration:', rollbackError);
+        }
+      }
+      if (error.code === '23505') {
+        const concurrentUser = await findUserByEmail(email);
+        if (concurrentUser) {
+          return res.status(200).json({ success: true, ...createToken(concurrentUser, jwtSecret) });
         }
       }
       throw error;
@@ -425,15 +438,18 @@ function createAuthController({
         const profile = registration.studentProfile;
         await client.query(
           `INSERT INTO student_profiles
-            (user_id, phone, education_level, school, major, terms_accepted_at,
-             privacy_accepted_at, cv_file_name, cv_mime_type, cv_data)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+            (user_id, phone, education_level, school, major, location, education, skills,
+             terms_accepted_at, privacy_accepted_at, cv_file_name, cv_mime_type, cv_data)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
           [
             user.id,
             registration.phone,
             profile.educationLevel,
             profile.school,
             profile.major,
+            profile.location,
+            profile.education,
+            profile.skills,
             consentedAt,
             consentedAt,
             profile.file?.fileName || null,
