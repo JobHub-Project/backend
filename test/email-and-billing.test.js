@@ -40,6 +40,9 @@ test('forgot-password returns 503 when email delivery is not configured', async 
     body: JSON.stringify({ email: 'student@example.com' }),
   });
   assert.equal(res.status, 503);
+  const body = await res.json();
+  assert.equal(body.success, false);
+  assert.equal(body.error.message, 'Email delivery is currently unavailable. Please contact the site administrator.');
 });
 
 test('forgot-password sends email and reset-password consumes token hash', async (t) => {
@@ -61,11 +64,19 @@ test('forgot-password sends email and reset-password consumes token hash', async
       return {
         async query(sql, values = []) {
           if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rows: [] };
-          if (sql.includes('UPDATE email_action_tokens') && sql.includes('password_reset')) {
+          if (sql.includes('UPDATE email_action_tokens') && sql.includes('WHERE token_hash = $1')) {
             const entry = storedTokens.get(values[0]);
             if (!entry || entry.used_at || entry.purpose !== 'password_reset') return { rows: [] };
             entry.used_at = new Date();
             return { rows: [{ user_id: entry.user_id }] };
+          }
+          if (sql.includes('UPDATE email_action_tokens') && sql.includes('WHERE user_id = $1')) {
+            for (const entry of storedTokens.values()) {
+              if (entry.user_id === values[0] && entry.purpose === 'password_reset') {
+                entry.used_at = entry.used_at || new Date();
+              }
+            }
+            return { rows: [] };
           }
           if (sql.includes('UPDATE users') && sql.includes('password_hash = $1')) {
             updatedPasswordHash = values[0];
@@ -91,7 +102,9 @@ test('forgot-password sends email and reset-password consumes token hash', async
   });
   assert.equal(forgotRes.status, 200);
   const forgotBody = await forgotRes.json();
+  assert.equal(forgotBody.message, 'If that account exists, a password reset link and one-time code have been sent.');
   assert.equal(Object.hasOwn(forgotBody, 'token'), false);
+  assert.equal(Object.hasOwn(forgotBody, 'code'), false);
   assert.equal(sent.length, 1);
 
   const match = sent[0].text.match(/token=([a-f0-9]+)/);
@@ -121,6 +134,93 @@ test('forgot-password sends email and reset-password consumes token hash', async
     }),
   });
   assert.equal(reuseRes.status, 400);
+});
+
+test('reset-password accepts the emailed code and invalidates its matching reset link', async (t) => {
+  const sent = [];
+  const storedTokens = new Map();
+  let updatedPasswordHash = null;
+  const database = {
+    async query(sql, values = []) {
+      if (sql.includes('FROM users') && sql.includes('LOWER(email) = $1')) {
+        return { rows: [{ id: 7, full_name: 'Test Student', email: 'student@example.com', status: 'active' }] };
+      }
+      if (sql.includes('INSERT INTO email_action_tokens')) {
+        storedTokens.set(values[2], { user_id: values[0], purpose: values[1], used_at: null });
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+    async connect() {
+      return {
+        async query(sql, values = []) {
+          if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rows: [] };
+          if (sql.includes('UPDATE email_action_tokens') && sql.includes('WHERE token_hash = $1')) {
+            const entry = storedTokens.get(values[0]);
+            if (!entry || entry.used_at || entry.purpose !== 'password_reset') return { rows: [] };
+            entry.used_at = new Date();
+            return { rows: [{ user_id: entry.user_id }] };
+          }
+          if (sql.includes('UPDATE email_action_tokens') && sql.includes('WHERE user_id = $1')) {
+            for (const entry of storedTokens.values()) {
+              if (entry.user_id === values[0] && entry.purpose === 'password_reset') {
+                entry.used_at = entry.used_at || new Date();
+              }
+            }
+            return { rows: [] };
+          }
+          if (sql.includes('UPDATE users') && sql.includes('password_hash = $1')) {
+            updatedPasswordHash = values[0];
+            return { rows: [] };
+          }
+          return { rows: [] };
+        },
+        release() {},
+      };
+    },
+  };
+  const mailer = {
+    isConfigured: () => true,
+    appBaseUrl: 'http://localhost:5500/frontend',
+    async sendEmail(payload) { sent.push(payload); },
+  };
+  const baseUrl = await withServer(t, database, { mailer });
+
+  const forgotRes = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'student@example.com' }),
+  });
+  assert.equal(forgotRes.status, 200);
+
+  const codeMatch = sent[0].text.match(/one-time reset code .*?: (\d{8})/i);
+  const linkMatch = sent[0].text.match(/token=([a-f0-9]+)/);
+  assert.ok(codeMatch);
+  assert.ok(linkMatch);
+
+  const resetRes = await fetch(`${baseUrl}/api/auth/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      code: codeMatch[1],
+      password: 'NewPassword123',
+      confirmPassword: 'NewPassword123',
+    }),
+  });
+  assert.equal(resetRes.status, 200);
+  assert.ok(updatedPasswordHash && updatedPasswordHash !== 'NewPassword123');
+  assert.ok([...storedTokens.values()].every((entry) => entry.used_at));
+
+  const reusedLinkRes = await fetch(`${baseUrl}/api/auth/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      token: linkMatch[1],
+      password: 'AnotherPassword123',
+      confirmPassword: 'AnotherPassword123',
+    }),
+  });
+  assert.equal(reusedLinkRes.status, 400);
 });
 
 test('verify-email marks user email_verified_at using one-time token', async (t) => {

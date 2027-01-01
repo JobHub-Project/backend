@@ -5,12 +5,20 @@ const { createHttpError } = require('../errors/http-error');
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PASSWORD_MIN_LENGTH = 8;
 const PASSWORD_MAX_BYTES = 72;
+const EMAIL_NOT_CONFIGURED_MESSAGE = 'Email delivery is currently unavailable. Please contact the site administrator.';
 
 function hashToken(rawToken) {
   return crypto.createHash('sha256').update(String(rawToken)).digest('hex');
 }
 
 function createAuthEmailController({ database, mailer, logger = console }) {
+  function emailNotConfigured(res) {
+    return res.status(503).json({
+      success: false,
+      error: { message: EMAIL_NOT_CONFIGURED_MESSAGE },
+    });
+  }
+
   function emailConfig(_req, res) {
     return res.status(200).json({
       success: true,
@@ -18,8 +26,7 @@ function createAuthEmailController({ database, mailer, logger = console }) {
     });
   }
 
-  async function issueToken(userId, purpose, ttlMs) {
-    const rawToken = crypto.randomBytes(32).toString('hex');
+  async function issueToken(userId, purpose, ttlMs, rawToken = crypto.randomBytes(32).toString('hex')) {
     const tokenHash = hashToken(rawToken);
     const expiresAt = new Date(Date.now() + ttlMs);
     await database.query(
@@ -36,7 +43,7 @@ function createAuthEmailController({ database, mailer, logger = console }) {
       throw createHttpError(400, 'Enter a valid email address');
     }
     if (!mailer || !mailer.isConfigured()) {
-      throw createHttpError(503, 'Email delivery is not configured. Set RESEND_API_KEY and EMAIL_FROM to enable password resets.');
+      return emailNotConfigured(res);
     }
 
     const email = rawEmail.trim().toLowerCase();
@@ -50,13 +57,15 @@ function createAuthEmailController({ database, mailer, logger = console }) {
     const user = userResult.rows[0];
     if (user && user.status === 'active') {
       const token = await issueToken(user.id, 'password_reset', 60 * 60 * 1000);
+      const code = crypto.randomInt(10_000_000, 100_000_000).toString();
+      await issueToken(user.id, 'password_reset', 60 * 60 * 1000, code);
       const resetUrl = `${mailer.appBaseUrl}/pages/reset-password.html?token=${encodeURIComponent(token)}`;
       try {
         await mailer.sendEmail({
           to: user.email,
           subject: 'Reset your JobHub password',
-          text: `Hello ${user.full_name},\n\nReset your JobHub password using this link (expires in 1 hour):\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
-          html: `<p>Hello ${user.full_name},</p><p>Reset your JobHub password using the link below (expires in 1 hour):</p><p><a href="${resetUrl}">Reset Password</a></p><p>If you did not request this, you can ignore this email.</p>`,
+          text: `Hello ${user.full_name},\n\nReset your JobHub password using this link (expires in 1 hour):\n${resetUrl}\n\nOr enter this one-time reset code on the reset page (expires in 1 hour): ${code}\n\nIf you did not request this, you can ignore this email.`,
+          html: `<p>Hello ${user.full_name},</p><p>Reset your JobHub password using the link below (expires in 1 hour):</p><p><a href="${resetUrl}">Reset Password</a></p><p>Or enter this one-time reset code on the reset page (expires in 1 hour): <strong>${code}</strong></p><p>If you did not request this, you can ignore this email.</p>`,
         });
       } catch (error) {
         logger.error('Failed to send password reset email:', error);
@@ -65,16 +74,23 @@ function createAuthEmailController({ database, mailer, logger = console }) {
 
     return res.status(200).json({
       success: true,
-      message: 'If that account exists, a password reset link has been sent.',
+      message: 'If that account exists, a password reset link and one-time code have been sent.',
     });
   }
 
   async function resetPassword(req, res) {
     const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const confirmPassword = typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
 
-    if (!token || token.length < 32 || token.length > 256) {
+    const hasToken = token.length > 0;
+    const hasCode = code.length > 0;
+    if (
+      hasToken === hasCode ||
+      (hasToken && (token.length < 32 || token.length > 256)) ||
+      (hasCode && !/^\d{8}$/.test(code))
+    ) {
       throw createHttpError(400, 'Invalid or expired reset token');
     }
     if (
@@ -88,7 +104,7 @@ function createAuthEmailController({ database, mailer, logger = console }) {
       throw createHttpError(400, 'Passwords do not match');
     }
 
-    const tokenHash = hashToken(token);
+    const tokenHash = hashToken(hasToken ? token : code);
     const passwordHash = await bcrypt.hash(password, 12);
     const client = await database.connect();
     let transactionStarted = false;
@@ -111,6 +127,14 @@ function createAuthEmailController({ database, mailer, logger = console }) {
         throw createHttpError(400, 'Invalid or expired reset token');
       }
 
+      await client.query(
+        `UPDATE email_action_tokens
+         SET used_at = CURRENT_TIMESTAMP
+         WHERE user_id = $1
+           AND purpose = 'password_reset'
+           AND used_at IS NULL`,
+        [consumed.rows[0].user_id],
+      );
       await client.query(
         `UPDATE users
          SET password_hash = $1
@@ -135,7 +159,7 @@ function createAuthEmailController({ database, mailer, logger = console }) {
 
   async function requestEmailVerification(req, res) {
     if (!mailer || !mailer.isConfigured()) {
-      throw createHttpError(503, 'Email delivery is not configured. Set RESEND_API_KEY and EMAIL_FROM to enable email verification.');
+      return emailNotConfigured(res);
     }
 
     const result = await database.query(
