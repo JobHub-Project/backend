@@ -3,8 +3,8 @@
 !.env.example
 node_modules/
 pgsql/
+*.zip
 *.log
 npm-debug.log*
 Thumbs.db
 .DS_Store
-/backend/

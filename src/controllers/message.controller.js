@@ -3,6 +3,45 @@ const { id, text } = require('../utils/api-validation');
 const { publicApplicationStatus } = require('../domain/status');
 
 function createMessageController(database) {
+  async function listThreads(req, res) {
+    const userId = Number(req.user.sub);
+    const result = await database.query(
+      `SELECT a.id AS application_id, a.status, j.title AS job_title,
+              COALESCE(c.name, j.company_name) AS company,
+              CASE WHEN a.applicant_id = $1 THEN employer.full_name ELSE student.full_name END AS other_participant,
+              latest.content AS last_message,
+              latest.created_at AS last_message_at,
+              COALESCE(counts.message_count, 0)::INTEGER AS message_count
+       FROM applications a
+       JOIN jobs j ON j.id = a.job_id
+       LEFT JOIN companies c ON c.id = j.company_id
+       JOIN users student ON student.id = a.applicant_id AND student.status = 'active'
+       JOIN users employer ON employer.id = j.employer_id AND employer.status = 'active'
+       LEFT JOIN LATERAL (
+         SELECT m.content, m.created_at
+         FROM messages m
+         WHERE m.application_id = a.id
+         ORDER BY m.created_at DESC, m.id DESC
+         LIMIT 1
+       ) latest ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) AS message_count
+         FROM messages m
+         WHERE m.application_id = a.id
+       ) counts ON TRUE
+       WHERE a.applicant_id = $1 OR j.employer_id = $1
+       ORDER BY COALESCE(latest.created_at, a.updated_at, a.created_at) DESC, a.id DESC
+       LIMIT 100`,
+      [userId],
+    );
+    return res.status(200).json({
+      threads: result.rows.map((row) => ({
+        ...row,
+        status: publicApplicationStatus(row.status),
+      })),
+    });
+  }
+
   async function getConversation(req, res) {
     const applicationId = id(req.query.application_id, 'Application ID');
     const userId = Number(req.user.sub);
@@ -53,7 +92,7 @@ function createMessageController(database) {
     return res.status(201).json(result.rows[0]);
   }
 
-  return { getConversation, create };
+  return { listThreads, getConversation, create };
 }
 
 module.exports = { createMessageController };

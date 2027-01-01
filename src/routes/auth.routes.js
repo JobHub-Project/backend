@@ -2,6 +2,7 @@ const express = require('express');
 const { rateLimit } = require('express-rate-limit');
 const multer = require('multer');
 const { createAuthController } = require('../controllers/auth.controller');
+const { createAuthEmailController } = require('../controllers/auth-email.controller');
 const { createHttpError } = require('../errors/http-error');
 const { createAuthMiddleware } = require('../middleware/auth.middleware');
 
@@ -30,6 +31,7 @@ function createAuthRouter({
   jwtSecret,
   googleClientId,
   googleTokenVerifier,
+  mailer,
   logger,
 }) {
   const router = express.Router();
@@ -40,6 +42,7 @@ function createAuthRouter({
     googleTokenVerifier,
     logger,
   });
+  const emailController = createAuthEmailController({ database, mailer, logger });
   const authenticate = createAuthMiddleware(jwtSecret, database);
   const registrationLimiter = rateLimit({
     windowMs: 60 * 60 * 1000,
@@ -68,6 +71,11 @@ function createAuthRouter({
   router.post('/google', loginLimiter, controller.googleLogin);
   router.get('/me', authenticate, controller.currentUser);
   router.post('/logout', authenticate, controller.logout);
+  router.get('/email/config', emailController.emailConfig);
+  router.post('/forgot-password', loginLimiter, emailController.forgotPassword);
+  router.post('/reset-password', loginLimiter, emailController.resetPassword);
+  router.post('/request-email-verification', authenticate, registrationLimiter, emailController.requestEmailVerification);
+  router.post('/verify-email', loginLimiter, emailController.verifyEmail);
 
   return router;
 }

@@ -5,12 +5,16 @@ const { loadConfig } = require('../src/config/env');
 const { createPool } = require('../src/config/db');
 
 const ADMIN = {
-  fullName: 'Setha Chan',
-  email: 'setha.chan@fellow.passerellesnumeriques.org',
+  fullName: (process.env.ADMIN_NAME || 'Administrator').trim(),
+  email: (process.env.ADMIN_EMAIL || '').trim(),
 };
 
 async function main() {
   const password = process.env.ADMIN_PASSWORD;
+
+  if (!ADMIN.email) {
+    throw new Error('ADMIN_EMAIL is required.');
+  }
 
   if (!password) {
     throw new Error('ADMIN_PASSWORD is required.');

@@ -1,6 +1,38 @@
 const { createHttpError } = require('../errors/http-error');
 const { id, pagination, text, url } = require('../utils/api-validation');
 
+function hasPrefix(buffer, hex) {
+  const signature = Buffer.from(hex, 'hex');
+  return buffer.subarray(0, signature.length).equals(signature);
+}
+
+function sanitizeFileName(originalName) {
+  return String(originalName || '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .slice(0, 255);
+}
+
+function isValidLogoFile(file) {
+  if (!file || !file.buffer || !file.originalname || file.size > 5 * 1024 * 1024) {
+    return false;
+  }
+  const extension = file.originalname.toLowerCase().split('.').pop();
+  const checks = {
+    jpg: { mimeType: 'image/jpeg', valid: (buf) => hasPrefix(buf, 'ffd8ff') },
+    jpeg: { mimeType: 'image/jpeg', valid: (buf) => hasPrefix(buf, 'ffd8ff') },
+    png: { mimeType: 'image/png', valid: (buf) => hasPrefix(buf, '89504e470d0a1a0a') },
+    webp: {
+      mimeType: 'image/webp',
+      valid: (buf) => buf.length >= 12 &&
+        buf.subarray(0, 4).toString() === 'RIFF' &&
+        buf.subarray(8, 12).toString() === 'WEBP',
+    },
+  };
+  const definition = checks[extension];
+  return Boolean(definition && file.mimetype === definition.mimeType && definition.valid(file.buffer));
+}
+
 function createCompanyController(database) {
   async function list(req, res) {
     const { page, limit, offset } = pagination(req.query);
@@ -69,14 +101,44 @@ function createCompanyController(database) {
     const result = await database.query(
       `SELECT c.id, c.name, c.khmer_name, c.description, c.website, c.industry,
               c.location, c.phone, c.verification_status, c.verification_reason,
-              u.email
+              u.email, ep.logo_mime_type, ep.logo_data
        FROM companies c
        JOIN users u ON u.id = c.owner_user_id
+       LEFT JOIN employer_profiles ep ON ep.user_id = c.owner_user_id
        WHERE c.owner_user_id = $1 AND u.status = 'active'`,
       [Number(req.user.sub)],
     );
     if (!result.rows[0]) throw createHttpError(404, 'Company profile not found');
-    return res.status(200).json(result.rows[0]);
+    const { logo_mime_type: logoMimeType, logo_data: logoData, ...company } = result.rows[0];
+    return res.status(200).json({
+      ...company,
+      logo_url: logoMimeType && logoData
+        ? `data:${logoMimeType};base64,${Buffer.from(logoData).toString('base64')}`
+        : null,
+    });
+  }
+
+  async function uploadMyLogo(req, res) {
+    const file = req.file;
+    if (!isValidLogoFile(file)) {
+      throw createHttpError(400, 'Upload a valid JPG, PNG, or WEBP logo no larger than 5 MB');
+    }
+    const fileName = sanitizeFileName(file.originalname);
+    if (!fileName) throw createHttpError(400, 'Uploaded logo must have a valid filename');
+    const result = await database.query(
+      `UPDATE employer_profiles
+       SET logo_file_name = $1,
+           logo_mime_type = $2,
+           logo_data = $3
+       WHERE user_id = $4
+       RETURNING user_id`,
+      [fileName, file.mimetype, file.buffer, Number(req.user.sub)],
+    );
+    if (!result.rows[0]) throw createHttpError(404, 'Employer profile not found');
+    return res.status(200).json({
+      success: true,
+      logo_url: `data:${file.mimetype};base64,${file.buffer.toString('base64')}`,
+    });
   }
 
   async function updateMine(req, res) {
@@ -188,7 +250,7 @@ function createCompanyController(database) {
     }
   }
 
-  return { list, getById, getLogo, getMine, updateMine };
+  return { list, getById, getLogo, getMine, updateMine, uploadMyLogo };
 }
 
 module.exports = { createCompanyController };

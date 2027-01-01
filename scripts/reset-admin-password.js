@@ -5,7 +5,12 @@ const { loadConfig } = require('../src/config/env');
 const { createPool } = require('../src/config/db');
 
 async function main() {
+  const email = (process.env.ADMIN_EMAIL || '').trim();
   const password = process.env.ADMIN_PASSWORD;
+
+  if (!email) {
+    throw new Error('ADMIN_EMAIL is required.');
+  }
 
   if (!password || password.length < 12 ||
       Buffer.byteLength(password, 'utf8') > 72 ||
@@ -26,7 +31,7 @@ async function main() {
        WHERE LOWER(email) = LOWER($2)
          AND role = 'admin'
        RETURNING id, email, role`,
-      [hash, 'setha.chan@fellow.passerellesnumeriques.org']
+      [hash, email]
     );
 
     if (result.rowCount !== 1) {

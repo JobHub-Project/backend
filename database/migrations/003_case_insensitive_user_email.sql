@@ -3,13 +3,12 @@ BEGIN;
 DO $$
 BEGIN
     IF EXISTS (
-        SELECT 1
+        SELECT LOWER(email)
         FROM users
         GROUP BY LOWER(email)
         HAVING COUNT(*) > 1
     ) THEN
-        RAISE EXCEPTION
-            'Cannot enforce case-insensitive email uniqueness: duplicate user emails differ only by case';
+        RAISE EXCEPTION 'Duplicate case-insensitive user emails exist; resolve them before applying migration 003.';
     END IF;
 END
 $$;

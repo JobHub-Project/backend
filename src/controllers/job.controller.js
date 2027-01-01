@@ -255,6 +255,49 @@ function createJobController(database) {
     return result.rows[0];
   }
 
+  async function notifyStudentsForJob(job) {
+    if (!job || job.status !== 'open') return;
+    await database.query(
+      `INSERT INTO notifications (user_id, job_id, title, company)
+       SELECT u.id, $1, $2, $3
+       FROM users u
+       WHERE u.role = 'job_seeker' AND u.status = 'active'`,
+      [job.id, job.title, job.company || job.company_name || 'Employer'],
+    );
+  }
+
+  async function enforceActiveJobLimit(employerId, excludeJobId = null) {
+    const planResult = await database.query(
+      `SELECT sp.code, sp.name, sp.active_job_limit
+       FROM subscription_plans sp
+       WHERE sp.code = COALESCE((
+         SELECT us.plan_code
+         FROM user_subscriptions us
+         WHERE us.user_id = $1 AND us.status = 'active'
+         LIMIT 1
+       ), 'basic')`,
+      [employerId],
+    );
+    const plan = planResult.rows[0];
+    if (!plan || plan.active_job_limit === null || plan.active_job_limit === undefined) return;
+    const countResult = await database.query(
+      `SELECT COUNT(*)::INTEGER AS count
+       FROM jobs
+       WHERE employer_id = $1
+         AND deleted_at IS NULL
+         AND status IN ('open', 'active')
+         AND ($2::INTEGER IS NULL OR id <> $2::INTEGER)`,
+      [employerId, excludeJobId],
+    );
+    const activeCount = countResult.rows[0]?.count || 0;
+    if (activeCount >= Number(plan.active_job_limit)) {
+      throw createHttpError(
+        403,
+        `Your ${plan.name} plan allows up to ${plan.active_job_limit} active jobs. Close an existing job or upgrade your plan.`,
+      );
+    }
+  }
+
   async function create(req, res) {
     const fields = validateJobFields(req.body || {});
     const status = req.body.status || 'open';
@@ -262,9 +305,11 @@ function createJobController(database) {
     const userId = Number(req.user.sub);
     const company = await employerCompany(userId);
     const publishedStatus = company.verification_status === 'verified' ? status : 'draft';
-    if (publishedStatus === 'open' && fields.deadline &&
-        fields.deadline < new Date().toISOString().slice(0, 10)) {
-      throw createHttpError(400, 'An open job must have a deadline in the future');
+    if (publishedStatus === 'open') {
+      if (fields.deadline && fields.deadline < new Date().toISOString().slice(0, 10)) {
+        throw createHttpError(400, 'An open job must have a deadline in the future');
+      }
+      await enforceActiveJobLimit(userId);
     }
     const values = {
       ...fields,
@@ -310,7 +355,11 @@ function createJobController(database) {
        WHERE j.id = $1`,
       [created.rows[0].id],
     );
-    return res.status(201).json(mapJob(result.rows[0]));
+    const createdJob = mapJob(result.rows[0]);
+    if (createdJob?.status === 'open') {
+      await notifyStudentsForJob(createdJob);
+    }
+    return res.status(201).json(createdJob);
   }
 
   async function update(req, res) {
@@ -351,9 +400,14 @@ function createJobController(database) {
       salary_period: fields.salary_period ?? current.salary_period,
     };
     if (values.status === 'open' && company.verification_status !== 'verified') values.status = 'draft';
-    if (values.status === 'open' && values.deadline &&
-        String(values.deadline).slice(0, 10) < new Date().toISOString().slice(0, 10)) {
-      throw createHttpError(400, 'An open job must have a deadline in the future');
+    if (values.status === 'open') {
+      if (values.deadline &&
+          String(values.deadline).slice(0, 10) < new Date().toISOString().slice(0, 10)) {
+        throw createHttpError(400, 'An open job must have a deadline in the future');
+      }
+      if (publicJobStatus(current.status) !== 'open') {
+        await enforceActiveJobLimit(userId, jobId);
+      }
     }
     if (values.salary_min !== null && values.salary_max !== null &&
         Number(values.salary_min) > Number(values.salary_max)) {
@@ -384,7 +438,11 @@ function createJobController(database) {
        FROM jobs j JOIN companies c ON c.id = j.company_id WHERE j.id = $1`,
       [jobId],
     );
-    return res.status(200).json(mapJob(result.rows[0]));
+    const updatedJob = mapJob(result.rows[0]);
+    if (publicJobStatus(current.status) !== 'open' && updatedJob?.status === 'open') {
+      await notifyStudentsForJob(updatedJob);
+    }
+    return res.status(200).json(updatedJob);
   }
 
   async function remove(req, res) {

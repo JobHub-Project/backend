@@ -269,7 +269,7 @@ function createAuthController({
 
   async function findUserByEmail(email) {
     const result = await database.query(
-      `SELECT u.id, u.full_name, u.email, u.role, u.company_name,
+      `SELECT u.id, u.full_name, u.email, u.role, u.status, u.company_name,
               COALESCE(sp.phone, ep.contact_phone) AS phone
        FROM users u
        LEFT JOIN student_profiles sp ON sp.user_id = u.id
@@ -315,6 +315,9 @@ function createAuthController({
 
     const existingUser = await findUserByEmail(email);
     if (existingUser) {
+      if (existingUser.status && existingUser.status !== 'active') {
+        throw createHttpError(403, 'Account is inactive');
+      }
       return res.status(200).json({ success: true, ...createToken(existingUser, jwtSecret) });
     }
 
@@ -526,7 +529,7 @@ function createAuthController({
     }
 
     const result = await database.query(
-      `SELECT u.id, u.full_name, u.email, u.password_hash, u.role, u.company_name,
+      `SELECT u.id, u.full_name, u.email, u.password_hash, u.role, u.status, u.company_name,
               COALESCE(sp.phone, ep.contact_phone) AS phone
        FROM users u
        LEFT JOIN student_profiles sp ON sp.user_id = u.id
@@ -538,6 +541,9 @@ function createAuthController({
     const row = result.rows[0];
     if (!row || !toFrontendRole(row.role) || !(await bcrypt.compare(password, row.password_hash))) {
       throw createHttpError(401, 'Invalid email or password');
+    }
+    if (row.status && row.status !== 'active') {
+      throw createHttpError(403, 'Account is inactive');
     }
 
     return res.status(200).json({ success: true, ...createToken(row, jwtSecret) });
