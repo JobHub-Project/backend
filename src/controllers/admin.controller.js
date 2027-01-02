@@ -10,8 +10,269 @@ const USER_ROLES = new Map([
 const USER_STATUSES = ['active', 'inactive'];
 const COMPANY_STATUSES = ['pending', 'verified', 'rejected'];
 const MODERATION_STATUSES = ['open', 'closed', 'removed'];
+const DEMO_MEMBERSHIP_TARGETS = new Map([
+  ['chansetha2005@gmail.com', { role: 'job_seeker', planCode: 'premium-yearly', name: 'CHAN SETHA' }],
+  ['hr@chip-mong-group.jobhub.demo', { role: 'employer', planCode: 'business', companyName: 'CHIP MONG GROUP' }],
+]);
+
+function normalizedWords(value) {
+  return String(value || '').trim().toLocaleLowerCase('en').split(/\s+/).filter(Boolean).sort().join(' ');
+}
 
 function createAdminController(database) {
+  async function listDemoMemberships(_req, res) {
+    const result = await database.query(
+      `SELECT us.user_id, u.email, u.full_name, u.role, c.name AS company_name,
+              us.plan_code, sp.name AS plan_name, us.status,
+              us.current_period_start, us.current_period_end
+       FROM user_subscriptions us
+       JOIN users u ON u.id = us.user_id
+       JOIN subscription_plans sp ON sp.code = us.plan_code
+       LEFT JOIN companies c ON c.owner_user_id = u.id
+       WHERE us.activation_source = 'admin_demo_grant'
+         AND us.status = 'active'
+         AND us.current_period_end > CURRENT_TIMESTAMP
+       ORDER BY us.current_period_end ASC, us.user_id`,
+    );
+    return res.status(200).json({ memberships: result.rows });
+  }
+
+  async function grantDemoMembership(req, res) {
+    const email = text(req.body?.email, 'Email', { maxLength: 254 }).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw createHttpError(400, 'Enter a valid account email');
+    }
+    const target = DEMO_MEMBERSHIP_TARGETS.get(email);
+    if (!target) throw createHttpError(400, 'This account is not an approved demo membership target');
+
+    const client = await database.connect();
+    try {
+      await client.query('BEGIN');
+      const userResult = await client.query(
+        `SELECT u.id, u.email, u.full_name, u.role, u.status, c.name AS company_name
+         FROM users u
+         LEFT JOIN companies c ON c.owner_user_id = u.id
+         WHERE LOWER(u.email) = $1
+         FOR UPDATE OF u`,
+        [email],
+      );
+      const user = userResult.rows[0];
+      if (!user) throw createHttpError(404, 'The requested demo account does not exist');
+      if (user.status !== 'active' || user.role !== target.role ||
+          (target.name && normalizedWords(user.full_name) !== normalizedWords(target.name)) ||
+          (target.companyName && normalizedWords(user.company_name) !== normalizedWords(target.companyName))) {
+        throw createHttpError(409, 'The account identity or role does not match the approved demo target');
+      }
+
+      const planResult = await client.query(
+        `SELECT code, name, role, price_cents, features
+         FROM subscription_plans
+         WHERE code = $1 AND role = $2 AND price_cents > 0
+         FOR SHARE`,
+        [target.planCode, target.role],
+      );
+      const plan = planResult.rows[0];
+      if (!plan) throw createHttpError(503, 'Apply monetization migrations 006 and 007 before granting demo memberships');
+
+      await client.query(
+        `UPDATE user_subscriptions
+         SET status = 'expired', updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = $1 AND status = 'active'
+           AND provider_subscription_id IS NULL
+           AND current_period_end IS NOT NULL AND current_period_end <= CURRENT_TIMESTAMP`,
+        [user.id],
+      );
+      const existingResult = await client.query(
+        `SELECT us.plan_code, us.status, us.provider_subscription_id,
+                us.activation_source, sp.price_cents
+         FROM user_subscriptions us
+         JOIN subscription_plans sp ON sp.code = us.plan_code
+         WHERE us.user_id = $1
+         FOR UPDATE OF us`,
+        [user.id],
+      );
+      const existing = existingResult.rows[0];
+      if (existing && ['active', 'past_due'].includes(existing.status) &&
+          (Number(existing.price_cents) > 0 || existing.provider_subscription_id)) {
+        throw createHttpError(409, 'This account already has an active paid or demo membership');
+      }
+
+      const pendingPayment = await client.query(
+        `SELECT id FROM payments
+         WHERE user_id = $1 AND payment_type = 'subscription' AND status = 'pending'
+         LIMIT 1`,
+        [user.id],
+      );
+      if (pendingPayment.rows.length) {
+        throw createHttpError(409, 'Resolve the pending subscription checkout before granting a demo membership');
+      }
+
+      const subscriptionResult = await client.query(
+        `INSERT INTO user_subscriptions
+           (user_id, plan_code, status, provider, provider_customer_id,
+            provider_subscription_id, current_period_start, current_period_end,
+            cancel_at_period_end, cancelled_at, activation_source, granted_by, updated_at)
+         VALUES ($1, $2, 'active', NULL, NULL, NULL, CURRENT_TIMESTAMP,
+           CURRENT_TIMESTAMP + INTERVAL '1 year', FALSE, NULL, 'admin_demo_grant', $3, CURRENT_TIMESTAMP)
+         ON CONFLICT (user_id) DO UPDATE
+         SET plan_code = EXCLUDED.plan_code,
+             status = 'active',
+             provider = NULL,
+             provider_customer_id = NULL,
+             provider_subscription_id = NULL,
+             current_period_start = EXCLUDED.current_period_start,
+             current_period_end = EXCLUDED.current_period_end,
+             cancel_at_period_end = FALSE,
+             cancelled_at = NULL,
+             activation_source = 'admin_demo_grant',
+             granted_by = EXCLUDED.granted_by,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE user_subscriptions.status IN ('cancelled', 'expired')
+            OR user_subscriptions.plan_code IN ('free', 'basic')
+         RETURNING user_id, plan_code, status, activation_source,
+                   current_period_start, current_period_end`,
+        [user.id, plan.code, id(req.user.sub, 'Administrator ID')],
+      );
+      const subscription = subscriptionResult.rows[0];
+      if (!subscription) throw createHttpError(409, 'An active membership changed before the demo grant could be applied');
+
+      await client.query(
+        `INSERT INTO subscription_admin_events
+           (user_id, admin_user_id, action, plan_code, activation_source, period_start, period_end)
+         VALUES ($1, $2, 'grant', $3, 'admin_demo_grant', $4, $5)`,
+        [
+          user.id,
+          id(req.user.sub, 'Administrator ID'),
+          plan.code,
+          subscription.current_period_start,
+          subscription.current_period_end,
+        ],
+      );
+      await client.query('COMMIT');
+      return res.status(201).json({
+        success: true,
+        membership: {
+          ...subscription,
+          email: user.email,
+          full_name: user.full_name,
+          company_name: user.company_name || null,
+          plan_name: plan.name,
+          features: plan.features,
+        },
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function revokeDemoMembership(req, res) {
+    const userId = id(req.params.userId, 'User ID');
+    const adminId = id(req.user.sub, 'Administrator ID');
+    const client = await database.connect();
+    try {
+      await client.query('BEGIN');
+      const userResult = await client.query(
+        `SELECT u.id, u.email
+         FROM users u
+         WHERE u.id = $1
+         FOR UPDATE`,
+        [userId],
+      );
+      const user = userResult.rows[0];
+      if (!user || !DEMO_MEMBERSHIP_TARGETS.has(String(user.email).toLowerCase())) {
+        throw createHttpError(404, 'Demo membership not found');
+      }
+      await client.query(
+        `UPDATE user_subscriptions
+         SET status = 'expired', updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = $1 AND activation_source = 'admin_demo_grant'
+           AND status = 'active' AND current_period_end <= CURRENT_TIMESTAMP`,
+        [userId],
+      );
+      const revoked = await client.query(
+        `UPDATE user_subscriptions
+         SET status = 'cancelled', cancelled_at = CURRENT_TIMESTAMP,
+             cancel_at_period_end = FALSE, updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = $1 AND activation_source = 'admin_demo_grant'
+           AND status = 'active' AND current_period_end > CURRENT_TIMESTAMP
+         RETURNING plan_code, current_period_start, current_period_end`,
+        [userId],
+      );
+      if (!revoked.rows[0]) throw createHttpError(409, 'This account has no active demo membership to revoke');
+      const membership = revoked.rows[0];
+      await client.query(
+        `INSERT INTO subscription_admin_events
+           (user_id, admin_user_id, action, plan_code, activation_source, period_start, period_end)
+         VALUES ($1, $2, 'revoke', $3, 'admin_demo_grant', $4, $5)`,
+        [userId, adminId, membership.plan_code, membership.current_period_start, membership.current_period_end],
+      );
+      await client.query('COMMIT');
+      return res.status(200).json({ success: true, user_id: userId, status: 'cancelled' });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function monetization(_req, res) {
+    const [totals, recentPayments, featuredJobs] = await Promise.all([
+      database.query(
+        `SELECT
+           COALESCE(SUM(amount_cents) FILTER (WHERE status = 'succeeded' AND currency = 'USD'), 0)::BIGINT AS revenue_cents,
+           COUNT(*) FILTER (WHERE status = 'succeeded')::INTEGER AS successful_payments,
+           COUNT(*) FILTER (WHERE status = 'pending')::INTEGER AS pending_payments,
+           COUNT(*) FILTER (WHERE status = 'failed')::INTEGER AS failed_payments,
+           (SELECT COUNT(*)::INTEGER
+            FROM user_subscriptions us
+            JOIN subscription_plans sp ON sp.code = us.plan_code
+            JOIN users u ON u.id = us.user_id
+            WHERE u.role = 'job_seeker' AND sp.billing_interval IS NOT NULL
+              AND us.status = 'active'
+              AND (us.current_period_end IS NULL OR us.current_period_end > CURRENT_TIMESTAMP)) AS active_student_pro,
+           (SELECT COUNT(*)::INTEGER
+            FROM user_subscriptions us
+            JOIN subscription_plans sp ON sp.code = us.plan_code
+            JOIN users u ON u.id = us.user_id
+            WHERE u.role = 'employer' AND sp.billing_interval IS NOT NULL
+              AND us.status = 'active'
+              AND (us.current_period_end IS NULL OR us.current_period_end > CURRENT_TIMESTAMP)) AS active_employer_premium
+         FROM payments`,
+      ),
+      database.query(
+        `SELECT p.id, p.payment_type, p.amount_cents, p.currency, p.status,
+                p.created_at, p.paid_at, u.full_name AS customer_name,
+                u.email AS customer_email, sp.name AS plan_name, j.title AS job_title
+         FROM payments p
+         JOIN users u ON u.id = p.user_id
+         LEFT JOIN subscription_plans sp ON sp.code = p.subscription_plan_code
+         LEFT JOIN jobs j ON j.id = p.job_id
+         ORDER BY p.created_at DESC, p.id DESC
+         LIMIT 20`,
+      ),
+      database.query(
+        `SELECT jp.id, jp.job_id, j.title AS job_title, c.name AS company_name,
+                jp.employer_id, u.full_name AS employer_name, jp.starts_at, jp.ends_at
+         FROM job_promotions jp
+         JOIN jobs j ON j.id = jp.job_id
+         LEFT JOIN companies c ON c.id = j.company_id
+         JOIN users u ON u.id = jp.employer_id
+         WHERE jp.status = 'active' AND jp.ends_at > CURRENT_TIMESTAMP
+         ORDER BY jp.ends_at ASC, jp.id DESC
+         LIMIT 100`,
+      ),
+    ]);
+    return res.status(200).json({
+      totals: totals.rows[0],
+      recentPayments: recentPayments.rows,
+      featuredJobs: featuredJobs.rows,
+    });
+  }
+
   async function dashboard(_req, res) {
     const [counts, registrations, jobs, reports] = await Promise.all([
       database.query(
@@ -258,6 +519,10 @@ function createAdminController(database) {
 
   return {
     dashboard,
+    monetization,
+    listDemoMemberships,
+    grantDemoMembership,
+    revokeDemoMembership,
     listUsers,
     updateUserStatus,
     listCompanies,

@@ -22,6 +22,39 @@ function createSavedController(database) {
 
   async function save(req, res) {
     const jobId = id(req.params.jobId, 'Job ID');
+    const userId = Number(req.user.sub);
+    const limitsResult = await database.query(
+      `SELECT
+         CASE
+           WHEN EXISTS (
+             SELECT 1
+             FROM user_subscriptions us
+             JOIN subscription_plans sp ON sp.code = us.plan_code
+             WHERE us.user_id = $1 AND us.status = 'active'
+               AND sp.role = 'job_seeker' AND sp.saved_job_limit IS NULL
+               AND (us.current_period_end IS NULL OR us.current_period_end > CURRENT_TIMESTAMP)
+           ) THEN NULL
+           ELSE COALESCE(
+             (SELECT sp.saved_job_limit
+              FROM user_subscriptions us
+              JOIN subscription_plans sp ON sp.code = us.plan_code
+              WHERE us.user_id = $1 AND us.status = 'active'
+                AND sp.role = 'job_seeker'
+                AND (us.current_period_end IS NULL OR us.current_period_end > CURRENT_TIMESTAMP)
+              LIMIT 1),
+             (SELECT saved_job_limit FROM subscription_plans WHERE code = 'free')
+           )
+         END AS saved_job_limit,
+         EXISTS (SELECT 1 FROM saved_jobs WHERE user_id = $1 AND job_id = $2) AS already_saved,
+         (SELECT COUNT(*)::INTEGER FROM saved_jobs WHERE user_id = $1) AS saved_count`,
+      [userId, jobId],
+    );
+    const limits = limitsResult.rows[0];
+    if (limits && !limits.already_saved && limits.saved_job_limit !== null &&
+        limits.saved_job_limit !== undefined &&
+        Number(limits.saved_count) >= Number(limits.saved_job_limit)) {
+      throw createHttpError(403, 'Free accounts can save up to 20 jobs. Upgrade to Pro for unlimited saved jobs.');
+    }
     const result = await database.query(
       `WITH eligible AS (
          SELECT j.id
@@ -43,7 +76,7 @@ function createSavedController(database) {
        FROM saved_jobs sj JOIN eligible e ON e.id = sj.job_id
        WHERE sj.user_id = $2
        LIMIT 1`,
-      [jobId, Number(req.user.sub)],
+      [jobId, userId],
     );
     if (!result.rows[0]) throw createHttpError(404, 'Job not found or no longer open');
     return res.status(200).json({ success: true, job_id: jobId });

@@ -119,14 +119,6 @@ function loadConfig(env = process.env) {
     stripeWebhookSecret: typeof env.STRIPE_WEBHOOK_SECRET === 'string' && env.STRIPE_WEBHOOK_SECRET.trim()
       ? env.STRIPE_WEBHOOK_SECRET.trim()
       : null,
-    stripePriceIds: Object.freeze({
-      premium: typeof env.STRIPE_PRICE_PREMIUM === 'string' && env.STRIPE_PRICE_PREMIUM.trim()
-        ? env.STRIPE_PRICE_PREMIUM.trim()
-        : null,
-      business: typeof env.STRIPE_PRICE_BUSINESS === 'string' && env.STRIPE_PRICE_BUSINESS.trim()
-        ? env.STRIPE_PRICE_BUSINESS.trim()
-        : null,
-    }),
     database: Object.freeze(database),
     corsOrigins: Object.freeze(parseCorsOrigins(env.CORS_ORIGINS)),
     trustProxy: parseTrustedProxies(env.TRUST_PROXY),

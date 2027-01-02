@@ -20,7 +20,6 @@ const app = createApp({
   appBaseUrl: config.appBaseUrl,
   stripeSecretKey: config.stripeSecretKey,
   stripeWebhookSecret: config.stripeWebhookSecret,
-  stripePriceIds: config.stripePriceIds,
   corsOrigins: config.corsOrigins,
   trustProxy: config.trustProxy,
 });

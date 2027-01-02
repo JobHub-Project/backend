@@ -47,6 +47,15 @@ Stores the unique JWT ID and expiry of logged-out tokens. Authenticated requests
 - Adds CV links, interview notes, and update time to `applications`; preserves legacy statuses while allowing frontend statuses.
 - Creates `saved_jobs`, `messages`, `interview_schedules`, and `job_reports`, with foreign keys, uniqueness and lookup indexes.
 
+## Migrations 005–007: billing and monetization
+
+- Migration 005 creates `subscription_plans` and the existing one-current-subscription-per-user table, `user_subscriptions`.
+- Migration 006 adds billing intervals and save limits to plans, paid-period/cancellation fields to subscriptions, and the `payments` ledger. Payment rows reference the user and either a plan or a job promotion and store amounts in integer minor units, currency, provider IDs, status, and timestamps. Provider events are deduplicated by `billing_webhook_events`' `(provider, event_id)` primary key.
+- `job_promotion_prices` is the server-controlled price catalog. `job_promotions` links a paid promotion to the employer-owned job and payment, stores its effective dates, and uses a partial unique index to prevent overlapping pending/active promotions for a job.
+- The unique `user_subscriptions.user_id` key permits one current subscription per account; payment rows preserve transaction history. No card number, security code, or payment credential is stored.
+- Promotion visibility is based on the promotion's active status and `ends_at`; public job results exclude expired promotions by date even before their stored status is updated by a later promotion request.
+- Migration 007 adds `user_subscriptions.activation_source` and `granted_by`; demo grants are distinguishable from provider payments and keep the same subscription row. `subscription_admin_events` records each admin grant and revocation with actor, plan, and membership dates. Demo grants do not create payment rows.
+
 ## Relationships and access boundaries
 
 - One `student_profiles` or `employer_profiles` row belongs to one `users` row.
@@ -59,6 +68,6 @@ Stores the unique JWT ID and expiry of logged-out tokens. Authenticated requests
 
 ## Applying the schema
 
-For a new database, run `database/schema.sql` first, then `001_auth_profiles.sql`, then `002_platform_features.sql`. For an existing database, back up the database and run only migrations that have not already been applied. Both migrations use additive DDL and do not drop tables or delete records. Migration 002 replaces the named job/application status check constraints to add compatible values.
+For a new database, run `database/schema.sql` first, then all migrations `001` through `007` in numeric order. For an existing database, back up the database and run only migrations that have not already been applied. The migrations add tables/columns and do not delete existing records. Migration 002 replaces the named job/application status check constraints to add compatible values.
 
-Migrations are idempotent for the expected schema but are not tracked by a migration runner; record applied migration versions in the deployment process. No live PostgreSQL integration test is currently configured in this environment.
+Migrations are not tracked by a runner; record applied migration versions in the deployment process. No live PostgreSQL integration test is currently configured in this environment.

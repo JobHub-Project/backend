@@ -27,7 +27,6 @@ function createApp({
   appBaseUrl = 'http://localhost:5500',
   stripeSecretKey = null,
   stripeWebhookSecret = null,
-  stripePriceIds = {},
   corsOrigins = [],
   trustProxy = false,
   logger = console,
@@ -51,7 +50,7 @@ function createApp({
     maxAge: 600,
   }));
   const billing = createBillingRouter(
-    { database, stripeSecretKey, stripeWebhookSecret, stripePriceIds, appBaseUrl },
+    { database, stripeSecretKey, stripeWebhookSecret, appBaseUrl },
     { authenticate, requireRoles: authorizeRoles },
   );
   app.post('/api/billing/webhook', express.raw({ type: 'application/json' }), billing.handleWebhook);
@@ -77,6 +76,7 @@ function createApp({
   app.use('/api/jobs', createJobRouter(database, {
     authenticate,
     requireRoles: authorizeRoles,
+    promoteJob: billing.controller.createPromotionCheckout,
   }));
   app.use('/api/applications', createApplicationRouter(database, {
     authenticate,

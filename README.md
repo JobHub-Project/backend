@@ -13,9 +13,13 @@ REST API foundation for JobHub, a bilingual job board connecting students, job s
 - Frontend `student` role is stored as database `job_seeker`; API responses and tokens normalize it back to `student`.
 - Registration persists the frontend's profile fields, consent timestamps, and optional CV/logo files.
 - Student profile and employer/company profile APIs, including company verification and authorized CV downloads.
+- Email verification and password-reset tokens, with email delivery through the configured Resend account.
+- Student notifications and student profile-photo uploads.
 - Public job search/details; employer-owned job creation, editing, status changes, and soft removal.
 - Applications, saved jobs, participant-only messaging, interviews, and job reports.
 - Employer dashboard/analytics and admin dashboards, user/company/job moderation, and report resolution.
+- Database-priced student/employer subscriptions, Stripe Checkout, signed/idempotent webhooks, payment history, subscription cancellation, and employer job-promotion records; verified provider events alone activate paid access.
+- Paid-feature enforcement for student skill-based job recommendations/unlimited saves and employer analytics/candidate-skill filtering.
 - Login, registration, and public job-report rate limits.
 
 ## Project structure
@@ -25,7 +29,12 @@ backend/
 ├── database/
 │   ├── migrations/
 │   │   ├── 001_auth_profiles.sql
-│   │   └── 002_platform_features.sql
+│   │   ├── 002_platform_features.sql
+│   │   ├── 003_case_insensitive_user_email.sql
+│   │   ├── 004_notifications_and_photos.sql
+│   │   ├── 005_email_verification_reset_and_billing.sql
+│   │   ├── 006_monetization.sql
+│   │   └── 007_demo_membership_grants.sql
 │   └── schema.sql
 ├── docs/
 │   ├── api-documentation.md
@@ -38,6 +47,8 @@ backend/
 │   │   └── roles.js
 │   ├── controllers/
 │   │   ├── auth.controller.js
+│   │   ├── auth-email.controller.js
+│   │   ├── billing.controller.js
 │   │   ├── application.controller.js
 │   │   ├── admin.controller.js
 │   │   ├── company.controller.js
@@ -46,6 +57,7 @@ backend/
 │   │   ├── interview.controller.js
 │   │   ├── job.controller.js
 │   │   ├── message.controller.js
+│   │   ├── notification.controller.js
 │   │   ├── profile.controller.js
 │   │   ├── report.controller.js
 │   │   └── saved.controller.js
@@ -64,10 +76,15 @@ backend/
 │   │   ├── interview.routes.js
 │   │   ├── job.routes.js
 │   │   ├── message.routes.js
+│   │   ├── billing.routes.js
+│   │   ├── notification.routes.js
 │   │   ├── profile.routes.js
+│   │   ├── profile-photo.routes.js
 │   │   ├── report.routes.js
 │   │   └── saved.routes.js
 │   ├── domain/
+│   ├── services/
+│   │   └── mailer.js
 │   ├── utils/
 │   ├── app.js
 │   └── server.js
@@ -94,17 +111,25 @@ Edit `.env` with your local PostgreSQL credentials and a private JWT secret of a
 `PORT` defaults to `5000`. `CORS_ORIGINS` is a comma-separated list of complete browser origins (scheme, host, and optional port, with no path). Its default allows localhost ports 5500 and 5501.
 When the API is behind a reverse proxy, set `TRUST_PROXY` to the proxy's exact IP address or comma-separated IP addresses. Do not use `*`; requests from untrusted addresses must not be able to spoof forwarded client IPs.
 
+For staging or production, set `APP_BASE_URL` to the deployed frontend base URL and set `CORS_ORIGINS` to its exact browser origin. To enable optional integrations, configure `GOOGLE_CLIENT_ID` for Google sign-in, `RESEND_API_KEY` and `EMAIL_FROM` for verification/reset emails, and both `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` for Stripe. Use Stripe test-mode credentials for sandbox testing; the checkout amount and interval are created from database plan records. Keep all secret values in the deployment's secret manager; never commit them.
+
+Stripe currently does not list Cambodia as a supported merchant country. A Cambodian merchant should obtain a local gateway contract (for example, ABA PayWay) and its current integration/webhook documentation before enabling live payments. The current code does not claim or implement a PayWay adapter. Until an eligible merchant account and a verified provider contract are configured, checkout remains unavailable; it never simulates success.
+
 Create the local database only if it does not exist, then apply the base schema followed by the additive migrations in order:
 
 ```powershell
 createdb -U postgres jobhub
-psql -U postgres -d jobhub -f database/schema.sql
-psql -U postgres -d jobhub -f database/migrations/001_auth_profiles.sql
-psql -U postgres -d jobhub -f database/migrations/002_platform_features.sql
-psql -U postgres -d jobhub -f database/migrations/003_case_insensitive_user_email.sql
+psql -v ON_ERROR_STOP=1 -U postgres -d jobhub -f database/schema.sql
+psql -v ON_ERROR_STOP=1 -U postgres -d jobhub -f database/migrations/001_auth_profiles.sql
+psql -v ON_ERROR_STOP=1 -U postgres -d jobhub -f database/migrations/002_platform_features.sql
+psql -v ON_ERROR_STOP=1 -U postgres -d jobhub -f database/migrations/003_case_insensitive_user_email.sql
+psql -v ON_ERROR_STOP=1 -U postgres -d jobhub -f database/migrations/004_notifications_and_photos.sql
+psql -v ON_ERROR_STOP=1 -U postgres -d jobhub -f database/migrations/005_email_verification_reset_and_billing.sql
+psql -v ON_ERROR_STOP=1 -U postgres -d jobhub -f database/migrations/006_monetization.sql
+psql -v ON_ERROR_STOP=1 -U postgres -d jobhub -f database/migrations/007_demo_membership_grants.sql
 ```
 
-The migrations are additive and do not drop existing records. Migration 002 widens legacy job/application status constraints while retaining their prior values, backfills missing student profiles, and creates company records from existing employer profiles or jobs. Migration 003 adds case-insensitive email uniqueness; it stops safely if pre-existing accounts have emails that differ only by case, so those records can be reviewed before applying it. Historical consent remains unknown rather than being fabricated. There is no migration runner yet. Apply each migration once to the configured database.
+Back up any existing database and test the full sequence on a staging copy before applying it to production. The migrations are additive and do not drop existing records. Migration 002 widens legacy job/application status constraints while retaining their prior values, backfills missing student profiles, and creates company records from existing employer profiles or jobs. Migration 003 adds case-insensitive email uniqueness; it stops safely if pre-existing accounts have emails that differ only by case, so those records can be reviewed before applying it. Migration 004 adds notifications and profile-photo storage. Migration 005 adds email action tokens and the initial plan/subscription tables. Migration 006 adds payment and webhook ledgers, subscription periods, server-priced promotion products, job promotions, and the paid-feature plan limits. Migration 007 adds admin-attributed demo membership grants and a grant/revocation audit log without creating payment records. Historical consent remains unknown rather than being fabricated. There is no migration runner yet. Apply the base schema and each migration once, in order, to the configured database.
 
 ## Run and verify
 
@@ -133,6 +158,8 @@ npm.cmd test
 ```
 
 The automated tests exercise registration, password hashing, JWT and role checks, rate limits, job search/posting, application ownership, file validation, error handling, and parameterized SQL through database stubs. They do not replace live PostgreSQL integration or end-to-end tests.
+
+Before promoting a release, apply the schema and migrations to a staging database, confirm this health check returns `200` with `database: "connected"`, and run the student, employer, and admin workflows against that deployment.
 
 ## Authentication API
 
@@ -181,9 +208,11 @@ The exact request and response behavior is documented in [docs/api-documentation
 
 ## Product limitations
 
-- The two SQL migrations are additive and must be applied in order; there is no migration runner.
-- No live PostgreSQL integration test has been run from this environment because database credentials are not configured.
-- Subscription plans are informational only. Billing and plan enforcement are not implemented.
+- The seven SQL migrations are additive and must be applied in order; there is no migration runner. The automated tests use database stubs and do not verify a live PostgreSQL deployment.
+- Email verification and password-reset email require `RESEND_API_KEY`, `EMAIL_FROM`, and a reachable `APP_BASE_URL`.
+- Billing uses Stripe Checkout when both server-side Stripe secrets are present. Subscription/boost prices are loaded from PostgreSQL, signed webhook events are deduplicated, and the browser return page is never treated as proof of payment.
+- Stripe does not currently support merchant onboarding in Cambodia. ABA PayWay is not integrated until merchant-specific API and callback-verification documentation/credentials are provided. Do not enable live billing for a Cambodian merchant using a third-party Stripe account or an unverified gateway contract.
+- Implemented paid gates cover Pro skill-based recommendations and unlimited saved jobs, plus Employer Premium analytics and candidate-skill filtering. Early alerts, CV improvement suggestions, and the full advanced career-readiness/applicant-management feature set still need product/backend work and are not represented as available plan features.
 - File uploads are stored in PostgreSQL `BYTEA`; use an appropriately sized database and backups.
 
 ## Team

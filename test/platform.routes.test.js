@@ -101,6 +101,31 @@ test('only employers may list applicants and the query is scoped to their own jo
   assert.match(applicantsQuery.sql, /j\.employer_id = \$2/);
 });
 
+test('candidate skill filtering requires an active employer premium subscription', async (t) => {
+  const free = await withServer(t, async (sql) => (
+    sql.includes('FROM user_subscriptions us') ? { rows: [] } : { rows: [] }
+  ));
+  const denied = await fetch(`${free.baseUrl}/api/applications/job/12?skill=Python`, {
+    headers: { Authorization: auth('employer', 8) },
+  });
+  assert.equal(denied.status, 403);
+  assert.match((await denied.json()).error.message, /Employer Premium/);
+  assert.equal(free.database.calls.some((call) => call.sql.includes('JOIN applications a')), false);
+
+  const premium = await withServer(t, async (sql) => (
+    sql.includes('FROM user_subscriptions us')
+      ? { rows: [{ 1: 1 }] }
+      : sql.includes('JOIN applications a') ? { rows: [] } : { rows: [] }
+  ));
+  const allowed = await fetch(`${premium.baseUrl}/api/applications/job/12?skill=Python`, {
+    headers: { Authorization: auth('employer', 8) },
+  });
+  assert.equal(allowed.status, 200);
+  const query = premium.database.calls.find((call) => call.sql.includes('JOIN applications a'));
+  assert.deepEqual(query.values, [12, 8, '%Python%']);
+  assert.match(query.sql, /COALESCE\(sp\.skills, ''\) ILIKE \$3/);
+});
+
 test('message access requires conversation participation and admin status changes cannot disable self', async (t) => {
   const { baseUrl, database } = await withServer(t, async () => ({ rows: [] }));
   const outsiderResponse = await fetch(`${baseUrl}/api/messages?application_id=33`, {
@@ -147,6 +172,31 @@ test('students save only eligible jobs and saved-job queries are scoped to their
   assert.deepEqual(removeQuery.values, [5, 12]);
   assert.match(saveQuery.sql, /c\.verification_status = 'verified'/);
   assert.match(listQuery.sql, /sj\.user_id = \$1/);
+});
+
+test('free students are blocked when saving more than the configured limit', async (t) => {
+  const { baseUrl, database } = await withServer(t, async (sql) => (
+    sql.includes('AS saved_job_limit')
+      ? { rows: [{ saved_job_limit: 20, already_saved: false, saved_count: 20 }] }
+      : { rows: [] }
+  ));
+  const response = await fetch(`${baseUrl}/api/saved/13`, {
+    method: 'POST',
+    headers: { Authorization: auth('student', 5), 'Content-Type': 'application/json' },
+  });
+  assert.equal(response.status, 403);
+  assert.match((await response.json()).error.message, /up to 20 jobs/);
+  assert.equal(database.calls.some((call) => call.sql.includes('WITH eligible AS')), false);
+});
+
+test('skill-based recommendations are unavailable to free students', async (t) => {
+  const { baseUrl, database } = await withServer(t, async () => ({ rows: [] }));
+  const response = await fetch(`${baseUrl}/api/jobs/recommended`, {
+    headers: { Authorization: auth('student', 5) },
+  });
+  assert.equal(response.status, 403);
+  assert.match((await response.json()).error.message, /Student Pro feature/);
+  assert.equal(database.calls.some((call) => call.sql.includes('FROM jobs j')), false);
 });
 
 test('employers can schedule only future, valid-format interviews for their applications', async (t) => {

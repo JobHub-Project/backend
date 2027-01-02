@@ -84,6 +84,29 @@ function createApplicationController(database) {
 
   async function listForJob(req, res) {
     const jobId = id(req.params.jobId, 'Job ID');
+    const userId = Number(req.user.sub);
+    const skill = req.query.skill === undefined
+      ? ''
+      : text(req.query.skill, 'Skill filter', { required: false, maxLength: 80 });
+    const values = [jobId, userId];
+    let skillFilter = '';
+    if (skill) {
+      const premium = await database.query(
+        `SELECT 1
+         FROM user_subscriptions us
+         JOIN subscription_plans sp ON sp.code = us.plan_code
+         WHERE us.user_id = $1 AND sp.role = 'employer'
+           AND sp.billing_interval IS NOT NULL AND us.status = 'active'
+           AND (us.current_period_end IS NULL OR us.current_period_end > CURRENT_TIMESTAMP)
+         LIMIT 1`,
+        [userId],
+      );
+      if (!premium.rows.length) {
+        throw createHttpError(403, 'Candidate skill filtering is an Employer Premium feature');
+      }
+      values.push(`%${skill}%`);
+      skillFilter = `AND COALESCE(sp.skills, '') ILIKE $${values.length}`;
+    }
     const result = await database.query(
       `SELECT a.id, a.job_id, a.applicant_id, u.full_name AS name, u.email,
               sp.phone, sp.skills, sp.education, sp.experience,
@@ -96,8 +119,9 @@ function createApplicationController(database) {
        JOIN users u ON u.id = a.applicant_id AND u.status = 'active'
        LEFT JOIN student_profiles sp ON sp.user_id = u.id
        WHERE j.id = $1 AND j.employer_id = $2 AND j.deleted_at IS NULL
+         ${skillFilter}
        ORDER BY a.created_at DESC, a.id DESC`,
-      [jobId, Number(req.user.sub)],
+      values,
     );
     return res.status(200).json(result.rows.map((row) => ({
       ...row,

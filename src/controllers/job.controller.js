@@ -174,12 +174,21 @@ function createJobController(database) {
               j.work_arrangement, j.experience_level, j.description, j.responsibilities,
               j.requirements, j.required_skills, j.salary_min, j.salary_max,
               j.salary_max_open_ended, j.salary_period, j.salary_note, j.deadline,
-              j.status, j.created_at
+              j.status, j.created_at, COALESCE(promotion.is_featured, FALSE) AS is_featured,
+              promotion.ends_at AS featured_until
        FROM jobs j
        JOIN companies c ON c.id = j.company_id
        JOIN users u ON u.id = c.owner_user_id
+       LEFT JOIN LATERAL (
+         SELECT TRUE AS is_featured, jp.ends_at
+         FROM job_promotions jp
+         WHERE jp.job_id = j.id AND jp.status = 'active'
+           AND jp.starts_at <= CURRENT_TIMESTAMP AND jp.ends_at > CURRENT_TIMESTAMP
+         ORDER BY jp.ends_at DESC
+         LIMIT 1
+       ) promotion ON TRUE
        WHERE ${where}
-       ORDER BY j.created_at DESC, j.id DESC
+       ORDER BY promotion.is_featured DESC NULLS LAST, j.created_at DESC, j.id DESC
        LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
       [...values, limit, offset],
     );
@@ -191,6 +200,52 @@ function createJobController(database) {
     });
   }
 
+  async function listRecommended(req, res) {
+    const userId = Number(req.user.sub);
+    const premium = await database.query(
+      `SELECT 1
+       FROM user_subscriptions us
+       JOIN subscription_plans sp ON sp.code = us.plan_code
+       WHERE us.user_id = $1 AND sp.role = 'job_seeker'
+         AND sp.billing_interval IS NOT NULL AND us.status = 'active'
+         AND (us.current_period_end IS NULL OR us.current_period_end > CURRENT_TIMESTAMP)
+       LIMIT 1`,
+      [userId],
+    );
+    if (!premium.rows.length) {
+      throw createHttpError(403, 'Skill-based job recommendations are a Student Pro feature');
+    }
+    const result = await database.query(
+      `SELECT j.id, j.employer_id, j.company_id, j.title, c.name AS company,
+              c.khmer_name AS company_khmer_name, j.location, j.job_type, j.category,
+              j.work_arrangement, j.experience_level, j.description, j.required_skills,
+              j.salary_min, j.salary_max, j.salary_period, j.deadline, j.status,
+              j.created_at,
+              (SELECT COUNT(*)::INTEGER
+               FROM regexp_split_to_table(COALESCE(j.required_skills, ''), '[,;[:space:]/|]+') required(skill)
+               WHERE trim(required.skill) <> ''
+                 AND EXISTS (
+                   SELECT 1
+                   FROM regexp_split_to_table(COALESCE(profile.skills, ''), '[,;[:space:]/|]+') candidate(skill)
+                   WHERE lower(trim(candidate.skill)) = lower(trim(required.skill))
+                 )) AS matching_skills
+       FROM jobs j
+       JOIN companies c ON c.id = j.company_id
+       JOIN users employer ON employer.id = j.employer_id AND employer.status = 'active'
+       LEFT JOIN student_profiles profile ON profile.user_id = $1
+       WHERE j.status IN ('open', 'active') AND j.deleted_at IS NULL
+         AND (j.deadline IS NULL OR j.deadline >= CURRENT_DATE)
+         AND c.verification_status = 'verified'
+       ORDER BY matching_skills DESC, j.created_at DESC, j.id DESC
+       LIMIT 50`,
+      [userId],
+    );
+    return res.status(200).json({
+      jobs: result.rows.map(mapJob),
+      matchingProfileSkills: true,
+    });
+  }
+
   async function getPublic(req, res) {
     const jobId = id(req.params.id, 'Job ID');
     const result = await database.query(
@@ -199,10 +254,19 @@ function createJobController(database) {
               j.work_arrangement, j.experience_level, j.description, j.responsibilities,
               j.requirements, j.required_skills, j.salary_min, j.salary_max,
               j.salary_max_open_ended, j.salary_period, j.salary_note, j.deadline,
-              j.status, j.created_at
+              j.status, j.created_at, COALESCE(promotion.is_featured, FALSE) AS is_featured,
+              promotion.ends_at AS featured_until
        FROM jobs j
        JOIN companies c ON c.id = j.company_id
        JOIN users u ON u.id = c.owner_user_id
+       LEFT JOIN LATERAL (
+         SELECT TRUE AS is_featured, jp.ends_at
+         FROM job_promotions jp
+         WHERE jp.job_id = j.id AND jp.status = 'active'
+           AND jp.starts_at <= CURRENT_TIMESTAMP AND jp.ends_at > CURRENT_TIMESTAMP
+         ORDER BY jp.ends_at DESC
+         LIMIT 1
+       ) promotion ON TRUE
        WHERE j.id = $1 AND j.deleted_at IS NULL
          AND j.status IN ('open', 'active')
          AND (j.deadline IS NULL OR j.deadline >= CURRENT_DATE)
@@ -220,12 +284,22 @@ function createJobController(database) {
               j.work_arrangement, j.experience_level, j.description, j.responsibilities,
               j.requirements, j.required_skills, j.salary_min, j.salary_max,
               j.salary_max_open_ended, j.salary_period, j.salary_note, j.deadline,
-              j.status, j.created_at, COUNT(a.id)::INTEGER AS applicants
+              j.status, j.created_at, COUNT(a.id)::INTEGER AS applicants,
+              COALESCE(promotion.is_featured, FALSE) AS is_featured,
+              promotion.status AS promotion_status, promotion.ends_at AS featured_until
        FROM jobs j
        JOIN companies c ON c.id = j.company_id
+       LEFT JOIN LATERAL (
+         SELECT jp.status, (jp.status = 'active' AND jp.starts_at <= CURRENT_TIMESTAMP
+           AND jp.ends_at > CURRENT_TIMESTAMP) AS is_featured, jp.ends_at
+        FROM job_promotions jp
+         WHERE jp.job_id = j.id AND jp.status IN ('pending', 'active')
+         ORDER BY jp.created_at DESC, jp.id DESC
+        LIMIT 1
+       ) promotion ON TRUE
        LEFT JOIN applications a ON a.job_id = j.id
        WHERE j.employer_id = $1 AND j.deleted_at IS NULL
-       GROUP BY j.id, c.id
+       GROUP BY j.id, c.id, promotion.is_featured, promotion.status, promotion.ends_at
        ORDER BY j.created_at DESC, j.id DESC`,
       [Number(req.user.sub)],
     );
@@ -235,9 +309,20 @@ function createJobController(database) {
   async function getMine(req, res) {
     const jobId = id(req.params.id, 'Job ID');
     const result = await database.query(
-      `SELECT j.*, c.name AS company, c.khmer_name AS company_khmer_name
+      `SELECT j.*, c.name AS company, c.khmer_name AS company_khmer_name,
+              COALESCE(promotion.is_featured, FALSE) AS is_featured,
+              promotion.status AS promotion_status,
+              promotion.ends_at AS featured_until
        FROM jobs j
        JOIN companies c ON c.id = j.company_id
+       LEFT JOIN LATERAL (
+         SELECT jp.status, (jp.status = 'active' AND jp.starts_at <= CURRENT_TIMESTAMP
+           AND jp.ends_at > CURRENT_TIMESTAMP) AS is_featured, jp.ends_at
+         FROM job_promotions jp
+         WHERE jp.job_id = j.id AND jp.status IN ('pending', 'active')
+         ORDER BY jp.created_at DESC, jp.id DESC
+         LIMIT 1
+       ) promotion ON TRUE
        WHERE j.id = $1 AND j.employer_id = $2 AND j.deleted_at IS NULL`,
       [jobId, Number(req.user.sub)],
     );
@@ -274,6 +359,7 @@ function createJobController(database) {
          SELECT us.plan_code
          FROM user_subscriptions us
          WHERE us.user_id = $1 AND us.status = 'active'
+           AND (us.current_period_end IS NULL OR us.current_period_end > CURRENT_TIMESTAMP)
          LIMIT 1
        ), 'basic')`,
       [employerId],
@@ -495,6 +581,7 @@ function createJobController(database) {
 
   return {
     listPublic,
+    listRecommended,
     getPublic,
     listMine,
     getMine,
